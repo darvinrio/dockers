@@ -291,6 +291,36 @@ docker compose up -d --force-recreate
 - dropbear host key persists in the `ssh_keys` volume — rebuilds do NOT rotate it
 - Key-only auth (`-s`); port published on `127.0.0.1` only
 
+## GitHub PAT
+
+`secrets/github_pat` is a compose secret mounted at `/run/secrets/github_pat`
+(0400, uid 1000). `gh-askpass` reads it whenever git asks for a password, so
+rotation is a file replace plus a container recreate — no rebuild needed:
+
+```sh
+# rotate the token: the file is 0400, so make it writable first
+chmod 0600 secrets/github_pat
+printf '%s' 'github_pat_...' > secrets/github_pat   # printf, not echo: no trailing newline
+chmod 0400 secrets/github_pat
+docker compose up -d --force-recreate
+
+# verify git can authenticate with the new token
+docker compose exec sudeep-agent git ls-remote https://github.com/<owner>/<repo>.git HEAD
+```
+
+- The file is `0400`, so write-in-place fails until you `chmod 0600`; restore
+  `0400` afterwards. (Alternatively `rm` it first — deletion depends on the
+  directory, not the file mode — then write a fresh `0400` file.)
+- `docker compose restart` is not enough: compose secrets are mounted when the
+  container is created, so use `up -d --force-recreate` (or `down` + `up -d`)
+- Revoke the old token on GitHub after switching
+- Not the same as opencode's provider logins: those live in `opencode.db`
+  (`/connect`, `opencode auth`), not in this file
+- Prefer a least-privilege, expiring fine-grained token — the agent uid can read
+  the secret and the container has unrestricted egress (`SANDBOXING.md` T1)
+- If `secrets/` is moved out of the repo, update `secrets.github_pat.file` in
+  `docker-compose.yaml`
+
 ## Web UI & HTTP API (from the Mac)
 
 The container starts opencode's shared background service on `0.0.0.0:4096` and
