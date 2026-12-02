@@ -1,4 +1,13 @@
 #!/bin/sh
+# ~/.pi is a persistent named volume, so keybindings copied into the image at
+# build time would be hidden on existing containers. Re-apply the image's
+# defaults on every start; edit opencode/pi.keybindings.json and rebuild
+# rather than editing the in-container copy.
+if [ -r /opt/pi/keybindings.json ]; then
+    mkdir -p "$HOME/.pi/agent"
+    cp /opt/pi/keybindings.json "$HOME/.pi/agent/keybindings.json"
+fi
+
 # Start dropbear as sudeep: key-only auth, no root or capabilities needed.
 # Host key lives in the persistent "ssh_keys" volume; generated on first run.
 if [ ! -f "$HOME/.ssh/dropbear_host_ed25519" ]; then

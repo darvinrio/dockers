@@ -192,6 +192,13 @@ COPY opencode.global.json /home/sudeep/.config/opencode/opencode.json
 # reads after project trust is granted.
 COPY pi.mcp.json /home/sudeep/.pi/agent/mcp.json
 
+# Same idea for pi's keybindings, but the source lives outside ~/.pi: that
+# directory is the persistent pi_data volume, so a baked-in file would be
+# masked on rebuilds. sandbox-entry copies this into $HOME/.pi/agent on every
+# start. The binding treats the ESC+CR sequence Zed's terminal sends for
+# Shift+Enter as a newline instead of pi's default Alt+Enter (follow-up).
+COPY pi.keybindings.json /opt/pi/keybindings.json
+
 # Symlink system-wide since login shells reset PATH via /etc/profile
 USER root
 RUN ln -s /home/sudeep/.opencode/bin/opencode /usr/local/bin/opencode \
