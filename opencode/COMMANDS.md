@@ -321,6 +321,38 @@ docker compose exec sudeep-agent git ls-remote https://github.com/<owner>/<repo>
 - If `secrets/` is moved out of the repo, update `secrets.github_pat.file` in
   `docker-compose.yaml`
 
+## GitHub CLI (gh, inside container)
+
+`github-cli` (Alpine package) is in the image, and auth needs no login step:
+`sandbox-entry` exports `GH_TOKEN` from `/run/secrets/github_pat` for the
+interactive shell, and the image's `BASH_ENV` script (`gh-bash-env.sh`)
+exports it in every non-interactive bash — which is how agent tool shells
+get it, since the opencode service daemon spawns them with a filtered
+environment that drops `GH_TOKEN`. `GH_TOKEN` takes precedence over any
+stored `gh` credentials. Plain `git` is unchanged — it keeps using
+`gh-askpass`. Do **not** run `gh auth login --with-token`
+(it stores a second copy of the token in `~/.config/gh/`) or
+`gh auth setup-git` (it would replace the askpass helper for no benefit).
+
+```sh
+# In a `docker compose run` shell, or an agent tool call under the service:
+gh --version
+gh auth status          # authenticates via GH_TOKEN, no stored credentials
+
+# Interactive `docker compose exec` shells inherit neither the entrypoint
+# env nor BASH_ENV (interactive bash does not source it), so there use the
+# per-command prefix. Non-interactive `bash -c` exec shells get GH_TOKEN
+# automatically via BASH_ENV:
+docker compose exec sudeep-agent sh -c 'GH_TOKEN=$(cat /run/secrets/github_pat) gh auth status'
+```
+
+What `gh` can do is still bounded by the PAT's permissions and repository
+scope: commands needing permissions the token doesn't have (e.g.
+`gh pr create` without Pull requests: Read/Write) fail with 403. Widen by
+editing the token's permissions on GitHub — the token value stays the same,
+so no file change is needed. Rotation is the same as the PAT above:
+replace `secrets/github_pat`, then `up -d --force-recreate`.
+
 ## Web UI & HTTP API (from the Mac)
 
 The container starts opencode's shared background service on `0.0.0.0:4096` and

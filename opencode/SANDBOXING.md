@@ -63,7 +63,7 @@ Every control below is verifiable; the checklist in §5 confirms each one.
 
 | Control | Where | Why it matters |
 |---|---|---|
-| Non-root user `sudeep` | `Dockerfile:58` | Agent code can't touch root-owned paths; dropbear runs unprivileged (port 2222 > 1024, no caps needed) |
+| Non-root user `sudeep` | `Dockerfile:59` | Agent code can't touch root-owned paths; dropbear runs unprivileged (port 2222 > 1024, no caps needed) |
 | All Linux capabilities dropped | `docker-compose.yaml:9-10` (`cap_drop: ALL`) | No `CAP_NET_ADMIN`/`CAP_SYS_ADMIN` etc. blocks most kernel-attack primitives |
 | `no-new-privileges` | `docker-compose.yaml:11-12` | Even a setuid binary can't escalate to root |
 | seccomp (Docker builtin profile) | active by default (verified via `docker info`) | Blocks ~44 dangerous syscalls (e.g. `kexec_load`, `unshare` in some paths) |
@@ -73,17 +73,18 @@ Every control below is verifiable; the checklist in §5 confirms each one.
 | Key-only SSH (`dropbear -s`) | `sandbox-entry:7` | No password guessing; auth requires the Mac-side private key |
 | PAT delivered as a compose secret, 0400, uid 1000 | `docker-compose.yaml:34-38` | Not baked into image layers or build args; not in `docker history` |
 | `authorized_keys` as a compose secret | `docker-compose.yaml:39-43` | Login keys live outside the image; rotation = replace file + recreate |
-| Agent history in named volumes | `docker-compose.yaml:30-32`, `:53-55` | Sessions/snapshots/tool output + pi state survive recreate; VM-local, no host bind mount. Mount points pre-created owned by `sudeep` (`Dockerfile:108-110`) so volume roots are writable |
+| Agent history in named volumes | `docker-compose.yaml:30-32`, `:53-55` | Sessions/snapshots/tool output + pi state survive recreate; VM-local, no host bind mount. Mount points pre-created owned by `sudeep` (`Dockerfile:109-111`) so volume roots are writable |
 | `.dockerignore` excludes `secrets/`, `keys/`, `.git/` | `.dockerignore` | Secrets and git history can't leak into build context or image |
-| git `insteadOf` forces HTTPS | `Dockerfile:52` | No SSH deploy keys needed for GitHub; PAT is the only credential |
-| git identity via env/`git config` | `Dockerfile:51-55` | Commits don't leak the host's real git config |
+| git `insteadOf` forces HTTPS | `Dockerfile:53` | No SSH deploy keys needed for GitHub; PAT is the only credential |
+| git identity via env/`git config` | `Dockerfile:52-56` | Commits don't leak the host's real git config |
+| GitHub CLI (`gh`) | `Dockerfile` (apk `github-cli`, `BASH_ENV` script), `sandbox-entry` (`GH_TOKEN` export) | PR/issue/API operations from inside the sandbox; env-only auth from the same PAT secret — no stored `gh` credentials to persist or rotate, and plain-git auth stays on `gh-askpass`. The `BASH_ENV` leg exists because the opencode service daemon spawns tool shells with a filtered env that drops `GH_TOKEN`. Capabilities remain bounded by the token's permissions |
 | Immutable base image pin (digest) | `Dockerfile:1-5` | `alpine:3.24@sha256:f59abe6…` — the base can't be poisoned upstream. apk packages float at build time by design (that's what refreshes the CA bundle); the eMudhra root checks guard against a regressed base |
-| CA trust store refreshed on every build | `Dockerfile:27-48` | Base re-pinned + `apk upgrade`, and the build fails if the eMudhra roots removed by NSS 3.131.1 reappear |
-| Embedded CA stores floored | `Dockerfile:157-177` | opencode ≥ 2.2.0 (Bun ≥ 1.4.4), Node's `tls.rootCertificates` (read at build time) and uv ≥ 0.13.4; the opencode binary is grepped for `emSign ECC Root CA - G3` and pi must be ≥ 1.0.0 |
-| opencode installs from the V2 channel | `Dockerfile:74-85` | `opencode.ai/v2/install`. The bare `opencode.ai/install` URL is V1 and would silently downgrade the sandbox |
-| pi installed from pi.dev's managed installer | `Dockerfile:88-103` | `pi.dev/install.sh` fetches signed-off release metadata plus a pinned `npm-shrinkwrap.json`, installs into `/opt/pi` (outside `$HOME`), smoke-tests `pi --version`; pinned only by the upstream channel, like opencode |
+| CA trust store refreshed on every build | `Dockerfile:27-49` | Base re-pinned + `apk upgrade`, and the build fails if the eMudhra roots removed by NSS 3.131.1 reappear |
+| Embedded CA stores floored | `Dockerfile:158-178` | opencode ≥ 2.2.0 (Bun ≥ 1.4.4), Node's `tls.rootCertificates` (read at build time) and uv ≥ 0.13.4; the opencode binary is grepped for `emSign ECC Root CA - G3` and pi must be ≥ 1.0.0 |
+| opencode installs from the V2 channel | `Dockerfile:75-86` | `opencode.ai/v2/install`. The bare `opencode.ai/install` URL is V1 and would silently downgrade the sandbox |
+| pi installed from pi.dev's managed installer | `Dockerfile:89-104` | `pi.dev/install.sh` fetches signed-off release metadata plus a pinned `npm-shrinkwrap.json`, installs into `/opt/pi` (outside `$HOME`), smoke-tests `pi --version`; pinned only by the upstream channel, like opencode |
 | agent-browser MCP server pinned to a local command | `opencode.global.json`, `pi.mcp.json` | Spawned by opencode/pi themselves over stdio — no network listener, no URL to rewrite |
-| Browser runs with `--no-sandbox` | `Dockerfile:129-135` | Required, not a shortcut: chromium's sandbox can't create namespaces under `cap_drop: ALL` + `no-new-privileges`. Container isolation is the boundary that remains |
+| Browser runs with `--no-sandbox` | `Dockerfile:130-136` | Required, not a shortcut: chromium's sandbox can't create namespaces under `cap_drop: ALL` + `no-new-privileges`. Container isolation is the boundary that remains |
 | Host PAT file mode 0400 | `secrets/github_pat` (host) | Only the owner on the Mac can read it |
 | Log rotation 10 MB × 3 | `docker-compose.yaml:17-20` | Container logs can't fill the VM disk |
 
@@ -320,6 +321,11 @@ container is recreated. ✅ (was: unbounded pids and logs)
       release) and sharing `/workspace` + the PAT.
 - [x] headless browsing via agent-browser + Alpine chromium, registered as an
       MCP server in the global opencode config and in pi's `mcp.json`
+- [x] GitHub CLI (`github-cli` apk) with env-only auth: `sandbox-entry`
+      exports `GH_TOKEN` from the same PAT secret the askpass reads, and a
+      `BASH_ENV` script exports it in non-interactive bash (the service
+      daemon's filtered env drops `GH_TOKEN` from tool shells), so there
+      are no stored `gh` credentials; plain-git auth stays on `gh-askpass`
 - [x] eMudhra CA response (2026-10-27): base re-pinned, `apk upgrade` on build,
       `ca-certificates(-bundle)` explicit, NSS 3.131.1 root removals asserted,
       and embedded-store floors (opencode 2.2.0 / Bun 1.4.4 / uv 0.13.4).
@@ -421,9 +427,9 @@ docker compose exec sudeep-agent bash -c 'for i in 1 2 3; do (while true; do :; 
 
 # 8. Toolchain versions + browser wiring:
 docker compose exec sudeep-agent bash -lc \
-  'opencode --version; pi --version; agent-browser --version; chromium-browser --version'
+  'opencode --version; pi --version; gh --version; agent-browser --version; chromium-browser --version'
 docker compose exec sudeep-agent bash -lc 'echo "$AGENT_BROWSER_EXECUTABLE_PATH | $AGENT_BROWSER_ARGS"'
-#   expect: opencode 2.x, pi 1.x, agent-browser 0.x, Chromium 1xx,
+#   expect: opencode 2.x, pi 1.x, gh 2.x, agent-browser 0.x, Chromium 1xx,
 #           then /usr/bin/chromium-browser | --no-sandbox,...
 
 # 9. Headless browsing actually works end-to-end:

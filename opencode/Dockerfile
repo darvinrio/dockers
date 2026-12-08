@@ -1,8 +1,8 @@
-# Use a minimal base image — digest pin = multi-arch index digest for alpine:3.24
-# (rotate deliberately: docker buildx imagetools inspect alpine:3.24)
-# 2026-11-11: re-pinned to 3.24.4. ca-certificates is still 20261020-r0, so the
-# eMudhra trust-store checks below are unchanged from the 2026-10-27 pin.
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+# Use a minimal base image — digest pin = multi-arch index digest for alpine:3.25
+# (rotate deliberately: docker buildx imagetools inspect alpine:3.25)
+# 2026-12-09: re-pinned to 3.25.0. ca-certificates is still 20261020-r0, so the
+# eMudhra trust-store checks below are unchanged from the 2026-11-11 pin.
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 
 # Install git, openssh-client, bash, curl+tar for the opencode/pi installers,
 # and dropbear for SSH access (runs as sudeep, needs no capabilities)
@@ -37,6 +37,7 @@ RUN apk upgrade --no-cache \
     libstdc++ \
     libgcc \
     git-lfs \
+    github-cli \
     chromium \
     font-dejavu \
     font-liberation \
@@ -198,6 +199,7 @@ COPY pi.mcp.json /home/sudeep/.pi/agent/mcp.json
 # start. The binding treats the ESC+CR sequence Zed's terminal sends for
 # Shift+Enter as a newline instead of pi's default Alt+Enter (follow-up).
 COPY pi.keybindings.json /opt/pi/keybindings.json
+COPY gh-bash-env.sh /usr/local/lib/gh-bash-env.sh
 
 # Symlink system-wide since login shells reset PATH via /etc/profile
 USER root
@@ -212,6 +214,14 @@ USER sudeep
 
 # Set the default shell
 SHELL ["/bin/bash", "-c"]
+
+# Non-interactive bash (agent tool shells, `exec bash -c`) sources
+# BASH_ENV on startup; the script exports GH_TOKEN for gh from the compose
+# secret. Needed because the opencode service daemon spawns tool shells
+# with a filtered environment that drops GH_TOKEN, and exec shells never
+# see sandbox-entry's exports. BASH_ENV itself is only a path, so it
+# survives the daemon's env filter.
+ENV BASH_ENV=/usr/local/lib/gh-bash-env.sh
 
 # sandbox-entry starts dropbear, then execs bash (interactive) or idles (up -d)
 CMD ["/usr/local/bin/sandbox-entry"]
