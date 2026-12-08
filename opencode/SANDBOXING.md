@@ -78,9 +78,10 @@ Every control below is verifiable; the checklist in §5 confirms each one.
 | git `insteadOf` forces HTTPS | `Dockerfile:53` | No SSH deploy keys needed for GitHub; PAT is the only credential |
 | git identity via env/`git config` | `Dockerfile:52-56` | Commits don't leak the host's real git config |
 | GitHub CLI (`gh`) | `Dockerfile` (apk `github-cli`, `BASH_ENV` script), `sandbox-entry` (`GH_TOKEN` export) | PR/issue/API operations from inside the sandbox; env-only auth from the same PAT secret — no stored `gh` credentials to persist or rotate, and plain-git auth stays on `gh-askpass`. The `BASH_ENV` leg exists because the opencode service daemon spawns tool shells with a filtered env that drops `GH_TOKEN`. Capabilities remain bounded by the token's permissions |
+| Rust toolchain (rustup, latest stable) | `Dockerfile` (rustup install section, `/usr/local/bin` symlinks, `~/.cargo/config.toml`) | `cargo`/`rustc`/`clippy`/`rustfmt` for pure-Rust projects in `/workspace`; musl host triple pinned explicitly so no glibc toolchain can be selected on Alpine, `build-base`/`pkgconf` cover `cc` build scripts, and `build.jobs = 2` stops cargo over-parallelizing past the `cpus: 2` quota (`nproc` reports host CPUs). Toolchain + registry live in the image layer, not volumes, so rebuilds re-download them and `rust-toolchain.toml` downloads are lost on recreate |
 | Immutable base image pin (digest) | `Dockerfile:1-5` | `alpine:3.24@sha256:f59abe6…` — the base can't be poisoned upstream. apk packages float at build time by design (that's what refreshes the CA bundle); the eMudhra root checks guard against a regressed base |
 | CA trust store refreshed on every build | `Dockerfile:27-49` | Base re-pinned + `apk upgrade`, and the build fails if the eMudhra roots removed by NSS 3.131.1 reappear |
-| Embedded CA stores floored | `Dockerfile:158-178` | opencode ≥ 2.2.0 (Bun ≥ 1.4.4), Node's `tls.rootCertificates` (read at build time) and uv ≥ 0.13.4; the opencode binary is grepped for `emSign ECC Root CA - G3` and pi must be ≥ 1.0.0 |
+| Embedded CA stores floored | `Dockerfile` (CA-floor RUN) | opencode ≥ 2.2.0 (Bun ≥ 1.4.4), Node's `tls.rootCertificates` (read at build time) and uv ≥ 0.13.4; the opencode and rustup/cargo binaries are grepped for `emSign ECC Root CA - G3` and pi must be ≥ 1.0.0 |
 | opencode installs from the V2 channel | `Dockerfile:75-86` | `opencode.ai/v2/install`. The bare `opencode.ai/install` URL is V1 and would silently downgrade the sandbox |
 | pi installed from pi.dev's managed installer | `Dockerfile:89-104` | `pi.dev/install.sh` fetches signed-off release metadata plus a pinned `npm-shrinkwrap.json`, installs into `/opt/pi` (outside `$HOME`), smoke-tests `pi --version`; pinned only by the upstream channel, like opencode |
 | agent-browser MCP server pinned to a local command | `opencode.global.json`, `pi.mcp.json` | Spawned by opencode/pi themselves over stdio — no network listener, no URL to rewrite |
@@ -203,6 +204,15 @@ opencode_opencode_state opencode_pi_data`; back it up with the commands in
   localhost CDP — but any direct fetch the CLI itself makes would use its
   embedded roots. Track upstream; once a release drops the roots, add the same
   version-floor + binary-grep assertion as for opencode.
+- Rust (rustup): likewise a `curl | sh` installer (from `sh.rustup.rs` over
+  the system CA bundle), unpinned latest stable like bun/uv, musl host triple
+  pinned explicitly. Trust store is **resolved**, unlike agent-browser:
+  verified 2026-12-09 that none of the three removed roots appear in
+  `~/.cargo/bin/*`, the toolchain's `bin/*`, or its `libstd-*.so`, and the
+  build now asserts the G3 root is absent from the rustup and cargo binaries.
+  The toolchain and crate registry live in the image layer (no volumes), so
+  rebuilds re-download them and in-container `rustup` changes do not persist
+  across recreates.
 - `apk add` packages: pulled from Alpine CDN over TLS at build time; a build
   is a supply-chain event every time you run it. Rebuild cadence matters.
 
@@ -231,8 +241,10 @@ Residual concerns worth remembering:
   container — so T1 (PAT exfiltration) gains a second, very literal route: the
   agent can drive a browser to POST the PAT to an attacker's endpoint. Fixing T1
   fixes both routes; nothing about the browser makes it worse than the shell.
-- Image is ~1.55 GB: chromium is the bulk of that, and Node.js + npm add
-  ~60 MB for pi. Monthly rebuilds (Tier 1.3) matter more, not less.
+- Image is now 2.69 GB (measured 2026-12-09): chromium and the Rust toolchain
+  (844 MB layer, plus `build-base` in the apk layer) are the bulk of it, and
+  Node.js + npm add ~60 MB for pi. Monthly rebuilds (Tier 1.3) matter more,
+  not less.
 - No ad/tracker blocking. A browsing agent talks to third-party ad networks on
   most real pages, which both leaks the agent's egress IP and hands remote
   servers a JS execution context. Consider `--host-resolver-rules` or a proxy
@@ -331,6 +343,12 @@ container is recreated. ✅ (was: unbounded pids and logs)
       and embedded-store floors (opencode 2.2.0 / Bun 1.4.4 / uv 0.13.4).
 - [x] chat history persisted for both agents in named volumes
       (`opencode_data`, `opencode_state`, `pi_data`) — see T2b.
+- [x] Rust toolchain added via rustup (latest stable, musl host pinned,
+      minimal profile + clippy/rustfmt, `build-base`/`pkgconf` for `cc` build
+      scripts, cargo `jobs = 2`, eMudhra grep on the rustup/cargo binaries) —
+      pure-Rust `cargo build/test/clippy/fmt` now works in `/workspace`;
+      verified with a scratch crate using a crates.io dependency and a
+      `cc`-compiled C helper (2026-12-09).
 
 ### Tier 1 — cheap, high value (next)
 
@@ -427,9 +445,10 @@ docker compose exec sudeep-agent bash -c 'for i in 1 2 3; do (while true; do :; 
 
 # 8. Toolchain versions + browser wiring:
 docker compose exec sudeep-agent bash -lc \
-  'opencode --version; pi --version; gh --version; agent-browser --version; chromium-browser --version'
+  'opencode --version; pi --version; gh --version; agent-browser --version; chromium-browser --version; cargo --version; rustc --version; cargo clippy --version; cargo fmt --version'
 docker compose exec sudeep-agent bash -lc 'echo "$AGENT_BROWSER_EXECUTABLE_PATH | $AGENT_BROWSER_ARGS"'
 #   expect: opencode 2.x, pi 1.x, gh 2.x, agent-browser 0.x, Chromium 1xx,
+#           cargo/rustc 1.x (musl host), clippy 0.1.x, rustfmt 1.x,
 #           then /usr/bin/chromium-browser | --no-sandbox,...
 
 # 9. Headless browsing actually works end-to-end:
@@ -472,10 +491,11 @@ something regressed in `docker-compose.yaml` / `Dockerfile`.
 
 - PAT is readable by anything the agent executes (T1) until Tier 1.1 + 2.1 land.
   The browser gives T1 a second, more literal route (T3b); the fix is the same.
-- `curl | bash` installer for opencode and `curl | sh` installer for pi (its
-  dependencies are pinned by `npm-shrinkwrap.json`; the script is not), and an
-  unverified release binary for agent-browser (T3) — all fetched over TLS, not
-  pinned end-to-end.
+- `curl | bash` installer for opencode and `curl | sh` installers for pi (its
+  dependencies are pinned by `npm-shrinkwrap.json`; the script is not) and
+  rustup (latest stable, musl host pinned; build asserts the rustup/cargo
+  binaries lack the removed eMudhra root), and an unverified release binary
+  for agent-browser (T3) — all fetched over TLS, not pinned end-to-end.
 - Chat history and provider credentials persist in named volumes and are
   readable by the agent (T2b); no automatic rotation or encryption at rest.
 - Chromium's own sandbox is off (T3b). Acceptable inside the container boundary,

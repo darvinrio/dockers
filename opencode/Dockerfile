@@ -15,6 +15,11 @@ FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25d
 # glibc-linked. npm lives in the "community" repo and has to be >= 11.6 for the
 # pi installer's --min-release-age flag.
 #
+# build-base + pkgconf are the C toolchain for Rust: even pure-Rust crates
+# commonly shell out to cc from build scripts, and *-sys crates probe system
+# libraries via pkg-config. The Rust toolchain itself comes from rustup below
+# (apk's rust lags upstream and ignores rust-toolchain.toml).
+#
 # Upgrade the pinned base first: a stale digest also means a stale
 # ca-certificates bundle, and TLS clients here do not consult revocation lists,
 # so the only fix for a distrusted CA is a newer bundle. ca-certificates(-bundle)
@@ -43,6 +48,8 @@ RUN apk upgrade --no-cache \
     font-liberation \
     nodejs \
     npm \
+    build-base \
+    pkgconf \
     && rm -rf /var/cache/apk/* \
     && [ ! -e /usr/share/ca-certificates/mozilla/emSign_ECC_Root_CA_-_G3.crt ] \
     && [ ! -e /usr/share/ca-certificates/mozilla/emSign_Root_CA_-_C1.crt ] \
@@ -143,6 +150,43 @@ RUN curl -fsSL https://bun.sh/install | bash -s -- \
 RUN UV_NO_MODIFY_PATH=1 curl -LsSf https://astral.sh/uv/install.sh | sh \
     && /home/sudeep/.local/bin/uv --version
 
+# Install Rust (latest stable via rustup; untrusted-within-sandbox is fine by
+# design, like the installers above). The musl host triple is pinned
+# explicitly — never let the installer guess a glibc triple on Alpine, whose
+# binaries cannot run here. The minimal profile plus explicit clippy/rustfmt
+# components keeps the toolchain lean; rust-analyzer can be added the same way
+# (`rustup component add rust-analyzer`) if Zed remote ever needs it.
+# RUSTUP_HOME/CARGO_HOME are pinned so the rustup proxies find the toolchain
+# via the /usr/local/bin symlinks below regardless of $HOME. Neither directory
+# is a volume: a volume over ~/.cargo would mask the baked-in toolchain (the
+# /opt/pi problem above), so rebuilds re-download it, like bun/uv. The cargo
+# config pins build.jobs=2: `nproc` reports the host's 4 CPUs despite the
+# compose cpus:2 quota, and uncapped parallel rustc would risk the 4 GB
+# memory limit on larger crates. A per-project .cargo/config.toml overrides it.
+# Retried because sh.rustup.rs is an external dep, as with opencode/pi above.
+ENV RUSTUP_HOME=/home/sudeep/.rustup \
+    CARGO_HOME=/home/sudeep/.cargo
+RUN set -eu; \
+    case "$(uname -m)" in \
+        aarch64) rust_host=aarch64-unknown-linux-musl ;; \
+        x86_64)  rust_host=x86_64-unknown-linux-musl ;; \
+        *) echo "unsupported arch: $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    attempt=0; until curl --proto '=https' --tlsv1.2 -fsSL -o /tmp/rustup-init.sh https://sh.rustup.rs \
+        && sh /tmp/rustup-init.sh -y --no-modify-path --default-host "$rust_host" \
+            --default-toolchain stable --profile minimal; do \
+        attempt=$((attempt + 1)); \
+        [ "$attempt" -ge 3 ] && exit 1; \
+        echo "rustup install failed (attempt $attempt), retrying in 5s..." >&2; \
+        sleep 5; \
+    done \
+    && rm -f /tmp/rustup-init.sh \
+    && /home/sudeep/.cargo/bin/rustup component add clippy rustfmt \
+    && mkdir -p /home/sudeep/.cargo \
+    && printf '[build]\njobs = 2\n' > /home/sudeep/.cargo/config.toml \
+    && /home/sudeep/.cargo/bin/cargo --version \
+    && /home/sudeep/.cargo/bin/rustc --version
+
 # The system ca-certificates bundle above does not reach tools that ship their
 # own trust store: opencode is Bun-compiled, Node embeds its own root list, and
 # both Bun and uv embed CA lists.
@@ -154,7 +198,10 @@ RUN UV_NO_MODIFY_PATH=1 curl -LsSf https://astral.sh/uv/install.sh | sh \
 # checks are the real assertion: they look for the removed root name in the
 # compiled-in bundle, so they also catch an opencode/pi rebuild on an old
 # Node/Bun. Node's check asks the running binary for its roots instead of
-# grepping it, because Alpine splits those out into libnode.so.
+# grepping it, because Alpine splits those out into libnode.so. rustup downloads
+# toolchains over TLS and cargo fetches crates.io, so their binaries get the
+# same grep (verified clean 2026-12-09; unlike agent-browser below, a patched
+# state is the current upstream reality, so the build can assert it).
 RUN set -eu; \
     ge() { \
         awk -v a="$1" -v b="$2" 'BEGIN { \
@@ -175,7 +222,8 @@ RUN set -eu; \
     ver=$(/home/sudeep/.bun/bin/bun --version); \
     ge "$ver" 1.4.4 || { echo "bun $ver predates the eMudhra trust-store fix" >&2; exit 1; }; \
     ver=$(/home/sudeep/.local/bin/uv --version | awk '{print $2}'); \
-    ge "$ver" 0.13.4 || { echo "uv $ver predates the eMudhra trust-store fix" >&2; exit 1; }
+    ge "$ver" 0.13.4 || { echo "uv $ver predates the eMudhra trust-store fix" >&2; exit 1; }; \
+    ! grep -q "emSign ECC Root CA - G3" /home/sudeep/.cargo/bin/rustup /home/sudeep/.rustup/toolchains/*/bin/cargo
 
 # SSH access: ~/.ssh is a named volume — the host key is generated on first
 # container start (sandbox-entry) and survives rebuilds; authorized_keys is
@@ -209,6 +257,10 @@ RUN ln -s /home/sudeep/.opencode/bin/opencode /usr/local/bin/opencode \
     && ln -s /home/sudeep/.local/bin/uv /usr/local/bin/uv \
     && ln -s /home/sudeep/.local/bin/uvx /usr/local/bin/uvx \
     && ln -s /home/sudeep/.local/bin/agent-browser /usr/local/bin/agent-browser \
+    && ln -s /home/sudeep/.cargo/bin/cargo /usr/local/bin/cargo \
+    && ln -s /home/sudeep/.cargo/bin/rustc /usr/local/bin/rustc \
+    && ln -s /home/sudeep/.cargo/bin/rustfmt /usr/local/bin/rustfmt \
+    && ln -s /home/sudeep/.cargo/bin/rustup /usr/local/bin/rustup \
     && chown -R sudeep:sudeep /home/sudeep/.config /home/sudeep/.pi
 USER sudeep
 

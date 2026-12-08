@@ -1,14 +1,15 @@
 # COMMANDS.md — opencode sandbox quick reference
 
 Dockerized dev sandbox: Alpine + git + opencode CLI + pi CLI + Node.js + bun +
-uv + agent-browser (headless Chromium) + dropbear SSH (key-only, port 2222).
+uv + Rust (rustup stable, musl) + agent-browser (headless Chromium) +
+dropbear SSH (key-only, port 2222).
 Container user `sudeep`, work volume at `/workspace`, GitHub PAT at `/run/secrets/github_pat`.
 Chat history for both agents lives in named volumes, so it survives rebuilds.
 
 ## Build & run
 
 ```sh
-docker compose build --pull --no-cache   # build image (installs latest opencode, pi, bun, uv, agent-browser)
+docker compose build --pull --no-cache   # build image (installs latest opencode, pi, bun, uv, Rust, agent-browser)
 docker compose up -d                     # start persistent container (SSH daemon host)
 docker compose down                      # stop & remove container (volumes survive)
 ```
@@ -16,7 +17,7 @@ docker compose down                      # stop & remove container (volumes surv
 Components are installed by the Dockerfile at build time. A plain
 `docker compose build` reuses cached layers and therefore keeps whatever was
 current when those layers were first built — use `--no-cache` when you actually
-want newer opencode/pi/bun/uv/agent-browser. `--pull` alone does nothing here
+want newer opencode/pi/bun/uv/Rust/agent-browser. `--pull` alone does nothing here
 because the base image is pinned by digest.
 
 ## Shells inside the container
@@ -248,6 +249,43 @@ and agent-browser. Those installer layers are cached, so a plain
 `docker compose build` keeps the versions from the first build; use
 `docker compose build --no-cache` to actually pick up new upstream releases.
 
+## Rust (cargo/rustc via rustup, inside container)
+
+```sh
+cargo --version && rustc --version     # also clippy + rustfmt; all symlinked into /usr/local/bin
+cargo new demo && cd demo
+cargo test
+cargo clippy -- -D warnings
+cargo fmt
+cargo run
+```
+
+- Installed by rustup at build time as latest **stable** for the musl host
+  (`aarch64-`/`x86_64-unknown-linux-musl`, pinned explicitly — a glibc triple
+  cannot run on Alpine). Minimal profile plus `clippy`/`rustfmt` components;
+  `build-base` (gcc/make/musl-dev) + `pkgconf` are in the image for crates
+  whose build scripts invoke `cc` or probe system libraries.
+- Binaries produced are Linux/musl binaries: they run in this container (or
+  on Linux), **not** on macOS. Copying one out via `sandbox-cp` does not make
+  it a Mac binary.
+- A project's `rust-toolchain.toml` is honored: the rustup proxy downloads
+  the pinned toolchain into `~/.rustup` on first `cargo` use. `~/.rustup` and
+  the `~/.cargo` registry are in the image layer, **not** volumes, so they
+  reset on rebuild/recreate (a rebuild re-downloads both). In-container
+  `rustup update`/`component add`/`target add` work but are likewise lost on
+  recreate — bake permanent changes (e.g. `rust-analyzer` for Zed, which is
+  not currently installed) into the Dockerfile and rebuild.
+- `build.jobs = 2` is baked into `~/.cargo/config.toml`: `nproc` reports the
+  host's CPUs despite the `cpus: 2` compose quota, and uncapped parallel
+  `rustc` risks the 4 GB memory limit. Override per project with
+  `.cargo/config.toml` or `CARGO_BUILD_JOBS`.
+- `target/` lives in the `work` volume, so incremental builds persist across
+  recreates — but it also means volume backups include build artifacts
+  (projects' `.gitignore` normally excludes `target/` from git only, not tar).
+- Scope is pure-Rust projects. Crates needing extra native libraries
+  (openssl, clang/bindgen, cmake, …) require more `apk` packages in the
+  Dockerfile plus a rebuild.
+
 ## Updating the agents and components
 
 ```sh
@@ -258,8 +296,9 @@ The base image pin does not move by itself: the digest in `Dockerfile` needs a
 deliberate bump when Alpine cuts a new image (check with
 `docker buildx imagetools inspect alpine:3.24`). The build also fails if a
 bundled CA store is older than the eMudhra fix (opencode 2.2.0 / Bun 1.4.4 /
-uv 0.13.4 / Node's own `tls.rootCertificates`), if the opencode binary still
-contains a removed root, or if pi is older than 1.0 (no built-in MCP), so a
+uv 0.13.4 / Node's own `tls.rootCertificates`), if the opencode or rustup/cargo
+binary still contains a removed root, or if pi is older than 1.0 (no built-in
+MCP), so a
 failed build means the upstream channel rolled back, not that your machine is
 broken.
 
