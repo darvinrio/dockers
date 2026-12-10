@@ -1,15 +1,15 @@
 # COMMANDS.md — opencode sandbox quick reference
 
 Dockerized dev sandbox: Alpine + git + opencode CLI + pi CLI + Node.js + bun +
-uv + Rust (rustup stable, musl) + agent-browser (headless Chromium) +
-dropbear SSH (key-only, port 2222).
+uv + Rust (rustup stable, musl) + Laravel CLI (Rust apps, built from source) +
+agent-browser (headless Chromium) + dropbear SSH (key-only, port 2222).
 Container user `sudeep`, work volume at `/workspace`, GitHub PAT at `/run/secrets/github_pat`.
 Chat history for both agents lives in named volumes, so it survives rebuilds.
 
 ## Build & run
 
 ```sh
-docker compose build --pull --no-cache   # build image (installs latest opencode, pi, bun, uv, Rust, agent-browser)
+docker compose build --pull --no-cache   # build image (installs latest opencode, pi, bun, uv, Rust, agent-browser; Laravel CLI is tag-pinned)
 docker compose up -d                     # start persistent container (SSH daemon host)
 docker compose down                      # stop & remove container (volumes survive)
 ```
@@ -18,7 +18,10 @@ Components are installed by the Dockerfile at build time. A plain
 `docker compose build` reuses cached layers and therefore keeps whatever was
 current when those layers were first built — use `--no-cache` when you actually
 want newer opencode/pi/bun/uv/Rust/agent-browser. `--pull` alone does nothing here
-because the base image is pinned by digest.
+because the base image is pinned by digest. The exception is the Laravel CLI:
+it is built from source at a pinned git tag (`v0.5.2`, see below), so
+`--no-cache` rebuilds that same tag — bump the `--tag` in the Dockerfile to
+upgrade it.
 
 ## Shells inside the container
 
@@ -245,7 +248,8 @@ bun --version && uv --version     # both symlinked into /usr/local/bin
 ```
 
 Versions are unpinned — each build installs the latest opencode, pi, bun, uv
-and agent-browser. Those installer layers are cached, so a plain
+and agent-browser (the Laravel CLI is the exception: a pinned tag, see its
+section below). Those installer layers are cached, so a plain
 `docker compose build` keeps the versions from the first build; use
 `docker compose build --no-cache` to actually pick up new upstream releases.
 
@@ -285,6 +289,63 @@ cargo run
 - Scope is pure-Rust projects. Crates needing extra native libraries
   (openssl, clang/bindgen, cmake, …) require more `apk` packages in the
   Dockerfile plus a rebuild.
+
+## Laravel CLI (Rust apps, inside container)
+
+The Laravel CLI creates new Laravel applications and runs their commands
+(`laravel <command>` is the Rust equivalent of `php artisan <command>`; it
+locates the project, builds it quietly, then runs the command). This image is
+scoped to **Rust** Laravel apps — PHP and Go toolchains are not installed.
+
+```sh
+laravel --version            # Laravel CLI 0.5.2 (symlinked into /usr/local/bin)
+laravel new example-app --rust
+cd example-app
+laravel list                 # smoke-tested: builds, then lists commands
+laravel route:list
+laravel migrate              # needs a database — see caveat below
+laravel dev                  # npm run dev; serves on :8000 (not published yet)
+```
+
+- **Built from source, not `curl … | sh`.** Upstream's installer
+  (`curl -fsSL https://laravel.com/install.sh | sh`) ships glibc and
+  x86_64-musl binaries but **no aarch64-musl build**, so it fails on this
+  arm64 Alpine image. The Dockerfile instead runs
+  `cargo install --git https://github.com/laravel/cli.git --tag v0.5.2` after
+  the Rust install (laravel/cli is not on crates.io), landing in
+  `~/.laravel/bin` like the upstream installer, then symlinks it into
+  `/usr/local/bin` — login shells reset `PATH`, and manually re-running the
+  upstream installer inside the container would fail the same way and its
+  profile edits would not reach agent shells anyway.
+- **Do not accept its self-update prompt in the container.**
+  `laravel new` checks daily for a newer CLI and, interactively, offers to
+  update — but the updater re-runs the upstream installer above, which cannot
+  install here, so the update fails. Decline it (agent/non-interactive mode
+  skips the prompt and just prints a notice). Upgrades are a tag bump in the
+  Dockerfile plus a rebuild, same rule as pi's `pi update`.
+- **Pinned, and in the image layer.** Unlike opencode/pi/bun/uv, the version
+  is the Dockerfile's `--tag v0.5.2`, not latest-at-build. `~/.laravel` is
+  not a volume: a plain build reuses the cached layer, `--no-cache` rebuilds
+  the same tag from source (~1–2 min), and recreates reset it like bun/uv.
+- **Prerequisites are already met for Rust apps:** Rust stable (≥ 1.99,
+  which laravel-cli requires), Node.js/npm, git and `build-base`. Verified
+  by smoke test: `laravel new laravel-smoke --rust` downloaded the skeleton,
+  installed npm deps and compiled the app, and `laravel list` ran. PHP
+  apps (`laravel new --php`) would additionally need PHP + Composer, which
+  are not in this image.
+- **Database caveat:** the skeleton's `.env` defaults to Postgres
+  (`postgres://postgres@127.0.0.1/laravel`) and Redis (`127.0.0.1:6379`) —
+  neither runs in the sandbox, and sessions/cache/queue default to the
+  database driver. So `laravel migrate` (verified) fails with
+  `couldn't connect to database 'postgres' at '127.0.0.1:5432': Connection
+  refused`, and DB-backed `laravel dev` will too. Before migrating, either
+  swap the skeleton to SQLite (Cargo feature + `DB_CONNECTION`/`DATABASE_URL`
+  in `.env`, per the Laravel Rust docs) or add a database service — neither
+  is wired up yet.
+- **Port:** apps serve on `:8000` (`APP_URL=http://localhost:8000`), which
+  compose does not publish yet. To reach a dev server from the Mac, add
+  `127.0.0.1:8000:8000` to `docker-compose.yaml` `ports:` and recreate —
+  a follow-up, deliberately not bundled with the CLI install.
 
 ## Updating the agents and components
 

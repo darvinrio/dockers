@@ -187,6 +187,30 @@ RUN set -eu; \
     && /home/sudeep/.cargo/bin/cargo --version \
     && /home/sudeep/.cargo/bin/rustc --version
 
+# Install the Laravel CLI (for Laravel Rust; untrusted-within-sandbox is fine
+# by design, like the installers above). Built from source because upstream's
+# installer (curl -fsSL https://laravel.com/install.sh | sh) ships only an
+# x86_64-musl binary — there is no aarch64-musl build, so it fails on arm64
+# Alpine. laravel/cli is not published to crates.io (publish = false), so
+# cargo installs it straight from the git tag. The tag is pinned to the
+# release the installer currently ships (v0.5.2); bump it deliberately rather
+# than tracking main. Needs Rust >= 1.99 (the stable toolchain above) and
+# lands in ~/.laravel/bin, mirroring the upstream installer layout; the
+# /usr/local/bin symlink below puts it on PATH for login/agent shells.
+# Do not use laravel's self-update inside the container: it re-runs the
+# upstream installer, which cannot install on aarch64-musl — rebuild instead.
+# Retried because github.com and crates.io are external deps.
+RUN attempt=0; until /home/sudeep/.cargo/bin/cargo install \
+        --git https://github.com/laravel/cli.git --tag v0.5.2 --locked \
+        --root /home/sudeep/.laravel laravel-cli; do \
+        attempt=$((attempt + 1)); \
+        [ "$attempt" -ge 3 ] && exit 1; \
+        echo "laravel install failed (attempt $attempt), retrying in 5s..." >&2; \
+        sleep 5; \
+    done \
+    && rm -rf /home/sudeep/.cargo/registry /home/sudeep/.cargo/git \
+    && /home/sudeep/.laravel/bin/laravel --version
+
 # The system ca-certificates bundle above does not reach tools that ship their
 # own trust store: opencode is Bun-compiled, Node embeds its own root list, and
 # both Bun and uv embed CA lists.
@@ -257,6 +281,7 @@ RUN ln -s /home/sudeep/.opencode/bin/opencode /usr/local/bin/opencode \
     && ln -s /home/sudeep/.local/bin/uv /usr/local/bin/uv \
     && ln -s /home/sudeep/.local/bin/uvx /usr/local/bin/uvx \
     && ln -s /home/sudeep/.local/bin/agent-browser /usr/local/bin/agent-browser \
+    && ln -s /home/sudeep/.laravel/bin/laravel /usr/local/bin/laravel \
     && ln -s /home/sudeep/.cargo/bin/cargo /usr/local/bin/cargo \
     && ln -s /home/sudeep/.cargo/bin/rustc /usr/local/bin/rustc \
     && ln -s /home/sudeep/.cargo/bin/rustfmt /usr/local/bin/rustfmt \
