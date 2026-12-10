@@ -1,54 +1,31 @@
 #!/bin/sh
-# ~/.pi is a persistent named volume, so keybindings copied into the image at
-# build time would be hidden on existing containers. Re-apply the image's
-# defaults on every start; edit opencode/pi.keybindings.json and rebuild
-# rather than editing the in-container copy.
+# Re-apply image keybindings each start: ~/.pi volume hides build-time copies.
+# Edit opencode/pi.keybindings.json and rebuild, not the in-container copy.
 if [ -r /opt/pi/keybindings.json ]; then
     mkdir -p "$HOME/.pi/agent"
     cp /opt/pi/keybindings.json "$HOME/.pi/agent/keybindings.json"
 fi
 
-# Start dropbear as sudeep: key-only auth, no root or capabilities needed.
-# Host key lives in the persistent "ssh_keys" volume; generated on first run.
+# Dropbear (key-only); host key persists in ssh_keys volume, generated once.
 if [ ! -f "$HOME/.ssh/dropbear_host_ed25519" ]; then
     dropbearkey -t ed25519 -f "$HOME/.ssh/dropbear_host_ed25519"
 fi
 dropbear -r "$HOME/.ssh/dropbear_host_ed25519" -p 2222 -s -P "$HOME/.ssh/dropbear.pid"
 
-# GitHub CLI auth: gh reads GH_TOKEN and it takes precedence over any stored
-# credentials, so export the PAT from the compose secret here. This covers
-# the interactive shell (bottom). It does NOT reach agent tool shells: the
-# opencode service daemon (below) spawns them with a filtered environment
-# that drops GH_TOKEN — those get it from the BASH_ENV script instead (see
-# Dockerfile). Plain git is unaffected: it keeps using gh-askpass.
+# GH_TOKEN for interactive shell; tool shells get it via BASH_ENV (gh-bash-env.sh),
+# since opencode daemon spawns them with filtered env dropping GH_TOKEN.
 export GH_NO_UPDATE_NOTIFIER=1
-if [ -r /run/secrets/github_pat ]; then
-    GH_TOKEN="$(cat /run/secrets/github_pat)"
-    export GH_TOKEN
-fi
+if [ -r /usr/local/lib/gh-bash-env.sh ]; then . /usr/local/lib/gh-bash-env.sh; fi
 
-# Optional opencode HTTP server (web UI + API). It must listen on 0.0.0.0, not
-# 127.0.0.1: Docker forwards published ports to the container's eth0, so a
-# loopback-only listener is unreachable from the host even though the port is
-# published.
-#
-# The server keeps its own auth (generated password, `opencode pair` links, or
-# one set with `opencode service set password`); publishing the port does not
-# by itself grant agent access.
-#
-# Using the shared background service (not `opencode serve`) keeps one server on
-# the sessions DB, so TUI and web sessions are the same. ~/.config/opencode is
-# not on a volume, so re-apply the config on every container start. Skip it when
-# a server is already listening on our port — `compose run` shells share the
-# state volume with the live container and must not restart it.
+# Opencode service must bind 0.0.0.0 (published ports reach eth0, not loopback).
+# Skip if already running: `compose run` shells share state with live container.
 if [ "${OPENCODE_SERVE:-0}" = "1" ]; then
     case "$(opencode service status 2>/dev/null)" in
     *:4096*)
         : # already up on the expected address
         ;;
     *)
-        # Optional fixed password from the environment; otherwise opencode
-        # generates one and keeps it in ~/.config/opencode/service.json.
+        # Fixed password if set; otherwise opencode generates/stores one.
         if [ -n "${OPENCODE_PASSWORD:-}" ]; then
             opencode service set password "$OPENCODE_PASSWORD"
         fi
@@ -59,7 +36,7 @@ if [ "${OPENCODE_SERVE:-0}" = "1" ]; then
     esac
 fi
 
-# Interactive shell for `compose run`; idle keeper for `compose up -d`.
+# Interactive shell for `compose run`; sleep infinity as idle keeper otherwise.
 if [ -t 0 ]; then
     exec bash
 else
