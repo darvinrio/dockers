@@ -1,0 +1,20 @@
+#!/bin/sh
+# Usage: retry <attempts> <label> "<shell-command-string>"
+# Runs the command via sh -c, retrying up to <attempts> times with a 5s delay.
+attempts=$1
+label=$2
+cmd=$3
+attempt=0
+while [ "$attempt" -lt "$attempts" ]; do
+    attempt=$((attempt + 1))
+    if sh -c "$cmd"; then
+        exit 0
+    fi
+    if [ "$attempt" -lt "$attempts" ]; then
+        echo "$label install failed (attempt $attempt), retrying in 5s..." >&2
+        sleep 5
+    else
+        echo "$label install failed (attempt $attempt) after $attempts attempts" >&2
+    fi
+done
+exit 1
