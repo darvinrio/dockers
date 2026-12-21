@@ -9,3 +9,6 @@
 
 # Secrets
 secrets/
+
+# Data
+data/*
