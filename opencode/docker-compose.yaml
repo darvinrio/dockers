@@ -10,7 +10,7 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
-    pids_limit: 256
+    pids_limit: 512
     mem_limit: 4g
     cpus: 2
     logging:
@@ -45,7 +45,7 @@ services:
     environment:
       # Bind the opencode server to 0.0.0.0:4096 so the published port works
       # (see sandbox-entry). Set to 0 to run the sandbox without it.
-      - OPENCODE_SERVE=1
+      - OPENCODE_SERVE=0
       # Optional fixed password for the opencode server; when unset, a random
       # one is generated per container and stored in ~/.config/opencode/service.json.
       - OPENCODE_PASSWORD
