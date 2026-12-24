@@ -1,3 +1,29 @@
+# Antigravity CLI is glibc-only (upstream installer rejects musl); borrow Debian's
+# runtime here and install it beside musl in the image (separate loader, no clash).
+# Digest-pinned like the Alpine base; apt-get upgrade patches glibc as apk upgrade does musl.
+# Rotate deliberately via `docker buildx imagetools inspect debian:bookworm-slim`.
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS glibc
+RUN DEBIAN_FRONTEND=noninteractive apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
+    && rm -rf /var/lib/apt/lists/* \
+    && set -eu; \
+    case "$(dpkg --print-architecture)" in \
+        arm64) triple=aarch64; ld=ld-linux-aarch64.so.1 ;; \
+        amd64) triple=x86_64; ld=ld-linux-x86-64.so.2 ;; \
+        *) echo "unsupported arch: $(dpkg --print-architecture)" >&2; exit 1 ;; \
+    esac; \
+    mkdir -p /glibc/lib/$triple-linux-gnu; \
+    cp -L /lib/$triple-linux-gnu/$ld \
+          /lib/$triple-linux-gnu/libc.so.6 \
+          /lib/$triple-linux-gnu/libm.so.6 \
+          /lib/$triple-linux-gnu/libpthread.so.0 \
+          /lib/$triple-linux-gnu/libdl.so.2 \
+          /lib/$triple-linux-gnu/librt.so.1 \
+          /lib/$triple-linux-gnu/libresolv.so.2 \
+          /lib/$triple-linux-gnu/libgcc_s.so.1 \
+          /glibc/lib/$triple-linux-gnu/; \
+    ln -s $triple-linux-gnu/$ld /glibc/lib/$ld
+
 # Digest-pinned base (multi-arch index); rotate deliberately via:
 #   docker buildx imagetools inspect alpine:3.25
 FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
@@ -32,6 +58,7 @@ RUN apk upgrade --no-cache \
     && [ ! -e /usr/share/ca-certificates/mozilla/emSign_Root_CA_-_C1.crt ] \
     && [ ! -e /usr/share/ca-certificates/mozilla/emSign_ECC_Root_CA_-_C3.crt ]
 
+COPY --from=glibc /glibc/lib/ /lib/
 COPY gh-askpass sandbox-entry retry /usr/local/bin/
 RUN chmod 0755 /usr/local/bin/gh-askpass /usr/local/bin/sandbox-entry \
         /usr/local/bin/retry \
@@ -67,10 +94,11 @@ RUN retry 3 pi "curl -fsSL -o /tmp/pi-install.sh https://pi.dev/install.sh \
 
 # Volume mount points must exist in the image, sudeep-owned: Docker copies that
 # ownership into a new named volume on first use; missing/root-owned would leave
-# the volume root unwritable for opencode/pi session data.
+# the volume root unwritable for opencode/pi/agy session data.
 RUN mkdir -p /home/sudeep/.local/share/opencode \
              /home/sudeep/.local/state/opencode \
-             /home/sudeep/.pi/agent
+             /home/sudeep/.pi/agent \
+             /home/sudeep/.gemini
 
 # Native musl binary, not the npm node shim. Under $HOME because /usr/local/bin
 # is root-owned at this point; symlinked system-wide below.
@@ -106,6 +134,28 @@ RUN set -eu; \
         && chmod 0755 /home/sudeep/.local/bin/wt" \
     && rm -rf /tmp/worktrunk.tar.xz /tmp/worktrunk-$wt_target \
     && /home/sudeep/.local/bin/wt --version
+
+# Native glibc build (glibc stage); bypasses the installer's musl rejection, and
+# verifies upstream's published sha512 like the installer does. Latest at build.
+RUN set -eu; \
+    case "$(uname -m)" in \
+        aarch64) agy_arch=arm64 ;; \
+        x86_64)  agy_arch=amd64 ;; \
+        *) echo "unsupported arch: $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    export agy_arch; \
+    retry 3 antigravity 'set -eu; \
+        manifest=$(curl -fsSL \
+            "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_${agy_arch}.json"); \
+        url=$(printf "%s\n" "$manifest" | sed -n '\''s/.*"url"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p'\''); \
+        sha=$(printf "%s\n" "$manifest" | sed -n '\''s/.*"sha512"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p'\''); \
+        [ -n "$url" ] && [ -n "$sha" ]; \
+        curl -fsSL -o /tmp/agy.tar.gz "$url"; \
+        printf "%s  %s\n" "$sha" /tmp/agy.tar.gz | sha512sum -c -; \
+        tar -xzf /tmp/agy.tar.gz -C /tmp antigravity; \
+        install -m 0755 /tmp/antigravity /home/sudeep/.local/bin/agy; \
+        rm -f /tmp/agy.tar.gz /tmp/antigravity' \
+    && /home/sudeep/.local/bin/agy --version
 
 # Install bun (latest)
 RUN curl -fsSL https://bun.sh/install | bash -s -- \
@@ -210,6 +260,7 @@ RUN for pair in \
         "/home/sudeep/.local/bin/uvx:uvx" \
         "/home/sudeep/.local/bin/agent-browser:agent-browser" \
         "/home/sudeep/.local/bin/wt:wt" \
+        "/home/sudeep/.local/bin/agy:agy" \
         "/home/sudeep/.laravel/bin/laravel:laravel" \
         "/home/sudeep/.cargo/bin/cargo:cargo" \
         "/home/sudeep/.cargo/bin/rustc:rustc" \

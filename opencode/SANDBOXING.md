@@ -14,9 +14,9 @@ An Alpine Linux container running the **opencode CLI agent** as non-root user `s
 macOS host
  └─ Docker Desktop Linux VM (docker-desktop)
      └─ container sudeep-agent (uid 1000) — HOT ZONE
-         opencode + pi → LLM-generated code, unrestricted egress
+         opencode + pi + agy → LLM-generated code, unrestricted egress
          /run/secrets/github_pat (sudeep-readable)
-     named volumes: work, ssh_keys, opencode_data, opencode_state, pi_data (VM disk)
+     named volumes: work, ssh_keys, opencode_data, opencode_state, pi_data, antigravity_data (VM disk)
  host side: ports 127.0.0.1 only · secrets/ · ssh keys · no bind mounts
 ```
 
@@ -48,7 +48,7 @@ Every control below is verifiable; the checklist in §5 confirms each one.
 | Key-only SSH (`dropbear -s`) | `sandbox-entry` dropbear launch | No password guessing; auth requires the Mac-side private key |
 | PAT as compose secret, 0400, uid 1000 | `docker-compose.yaml` secrets (`github_pat`) | Not baked into image layers or build args; not in `docker history` |
 | `authorized_keys` as compose secret | `docker-compose.yaml` secrets (`authorized_keys`) | Login keys outside the image; rotation = replace file + recreate |
-| Agent history in named volumes | `docker-compose.yaml` volumes; `Dockerfile` mount-point dirs owned by `sudeep` | Sessions/snapshots/tool output + pi state survive recreate; VM-local, no host bind mount |
+| Agent history in named volumes | `docker-compose.yaml` volumes; `Dockerfile` mount-point dirs owned by `sudeep` | Sessions/snapshots/tool output + pi + agy state survive recreate; VM-local, no host bind mount |
 | `.dockerignore` excludes `secrets/`, `keys/`, `.git/` | `.dockerignore` | Secrets and git history can't leak into build context or image |
 | git `insteadOf` forces HTTPS | `Dockerfile` git config section | No SSH deploy keys needed for GitHub; PAT is the only credential |
 | git identity via env/`git config` | `Dockerfile` git identity section | Commits don't leak the host's real git config |
@@ -61,6 +61,7 @@ Every control below is verifiable; the checklist in §5 confirms each one.
 | Embedded CA stores floored | `Dockerfile` CA-floor RUN | opencode ≥ 2.2.0 (Bun ≥ 1.4.4), Node `tls.rootCertificates` checked at build time, uv ≥ 0.13.4; opencode and rustup/cargo binaries grepped for `emSign ECC Root CA - G3`; pi must be ≥ 1.0.0 |
 | opencode from the V2 channel | `Dockerfile` opencode install section | `opencode.ai/v2/install`; the bare `opencode.ai/install` URL is V1 and would silently downgrade |
 | pi from pi.dev managed installer | `Dockerfile` pi install section | Fetches release metadata + pinned `npm-shrinkwrap.json`, installs into `/opt/pi` (outside `$HOME`), smoke-tests `pi --version`; pinned only by the upstream channel, like opencode |
+| Antigravity CLI (`agy`) + glibc runtime | `Dockerfile` `glibc` stage and antigravity install section, `/usr/local/bin/agy` symlink | Upstream Linux build is glibc-only (installer rejects musl); digest-pinned `debian:bookworm-slim` stage (patched with apt-get upgrade per build) supplies glibc under `/lib/<triple>-linux-gnu` + its own loader; release tarball sha512-verified from upstream manifest; state persisted in `antigravity_data` (`~/.gemini`) |
 | agent-browser MCP server pinned to a local command | `opencode.global.json`, `pi.mcp.json` | Spawned by opencode/pi over stdio — no network listener, no URL to rewrite |
 | Browser runs with `--no-sandbox` | `Dockerfile` agent-browser/chromium env section | Required: chromium's sandbox can't create namespaces under `cap_drop: ALL` + `no-new-privileges`; container isolation is the remaining boundary |
 | Host PAT file mode 0400 | `secrets/github_pat` (host) | Only the owner on the Mac can read it |
@@ -98,12 +99,12 @@ PAT theft is just the highest-value outcome. Injection can also `rm -rf` in `/wo
 
 **Likelihood: medium · Impact: medium**
 
-Chat history persists in named volumes (`opencode_data`, `opencode_state`, `pi_data`) so sessions and logins survive rebuilds. That widens the blast radius two ways:
+Chat history persists in named volumes (`opencode_data`, `opencode_state`, `pi_data`, `antigravity_data`) so sessions and logins survive rebuilds. That widens the blast radius two ways:
 
 - Transcripts accumulate code, secrets, and PII from every past session; any code running as `sudeep` — including a prompt-injected agent — can read the whole history and exfiltrate it.
-- opencode V2 stores provider credentials in `opencode.db`; pi keeps its own in `~/.pi/agent/auth.json`. Persisting history therefore persists those tokens even after the GitHub PAT is rotated.
+- opencode V2 stores provider credentials in `opencode.db`; pi keeps its own in `~/.pi/agent/auth.json`; agy keeps its Google OAuth token in `~/.gemini/antigravity-cli/antigravity-oauth-token`. Persisting history therefore persists those tokens even after the GitHub PAT is rotated.
 
-Volumes are VM-local (no host bind mount) and the agent already has unrestricted egress, so this adds no new escape path — it widens what is available to an already-compromised agent. Reset with `docker compose down && docker volume rm opencode_opencode_data opencode_opencode_state opencode_pi_data`; back up with the commands in `COMMANDS.md`.
+Volumes are VM-local (no host bind mount) and the agent already has unrestricted egress, so this adds no new escape path — it widens what is available to an already-compromised agent. Reset with `docker compose down && docker volume rm opencode_opencode_data opencode_opencode_state opencode_pi_data opencode_antigravity_data`; back up with the commands in `COMMANDS.md`.
 
 ### T3 — Supply chain of the image itself
 
@@ -119,6 +120,7 @@ Volumes are VM-local (no host bind mount) and the agent already has unrestricted
 - Rust (rustup): likewise a `curl | sh` installer (from `sh.rustup.rs` over the system CA bundle), unpinned latest stable, musl host triple pinned explicitly. Trust store is **resolved**, unlike agent-browser: verified that none of the three removed roots appear in `~/.cargo/bin/*`, the toolchain's `bin/*`, or its `libstd-*.so`, and the build asserts the G3 root is absent from the rustup and cargo binaries. Toolchain and crate registry live in the image layer (no volumes), so rebuilds re-download them and in-container `rustup` changes do not persist across recreates.
 - Laravel CLI: built from source at pinned git tag `v0.5.2` with `--locked`, instead of the upstream installer (x86_64-musl only; no aarch64-musl build). Do not self-update in-container (it re-runs that installer) — rebuild the image instead.
 - Worktrunk: latest `releases/latest/download` musl tarball, extracted without checksum verification (TLS to GitHub is the only trust anchor, same class as agent-browser). The OpenCode plugin is installed at build time by `wt config plugins opencode install`; bash integration only appends to `~/.bashrc` and creates `~/.bash_profile`.
+- Antigravity CLI: release tarball downloaded from upstream manifest and sha512-verified (same trust anchor as its installer, but stricter verification than the `curl | bash` installers above). Its glibc runtime is copied from a digest-pinned `debian:bookworm-slim` build stage (apt-get upgrade per build); the mixed musl/glibc layout is an intentional workaround for upstream's glibc-only build — keep an eye on upstream adding musl support and drop the stage then.
 - `apk add` packages: pulled from the Alpine CDN over TLS at build time; every build is a supply-chain event. Rebuild cadence matters.
 
 ### T3b — Chromium as a new attack surface
@@ -176,10 +178,11 @@ Now bounded: mem 4 GB, cpus 2, `pids_limit: 256`, tmpfs `/tmp` 4 GB, log rotatio
 - [x] Headless browsing via agent-browser + Alpine chromium, registered as an MCP server for both agents.
 - [x] GitHub CLI (`gh`) with env-only auth from the same PAT secret (`sandbox-entry` + `BASH_ENV`); no stored `gh` credentials; git stays on `gh-askpass`.
 - [x] eMudhra CA response: base re-pin, `apk upgrade` on build, `ca-certificates(-bundle)` explicit, NSS 3.131.1 root removals asserted, embedded-store floors in the CA-floor check.
-- [x] Chat history persisted for both agents in named volumes (`opencode_data`, `opencode_state`, `pi_data`) — see T2b.
+- [x] Chat history persisted for all agents in named volumes (`opencode_data`, `opencode_state`, `pi_data`, `antigravity_data`) — see T2b.
 - [x] Rust toolchain via rustup (latest stable, musl host pinned, minimal profile + clippy/rustfmt, `build-base`/`pkgconf`, cargo `jobs = 2`, eMudhra grep on rustup/cargo binaries).
 - [x] Laravel CLI source-built at pinned tag `v0.5.2` (`--locked`), symlinked to `/usr/local/bin/laravel`.
 - [x] Worktrunk (`wt`) musl release binary + OpenCode plugin + bash shell integration; worktrees default to repo siblings inside `/workspace`.
+- [x] Antigravity CLI (`agy`) glibc release + sha512 manifest check + Debian glibc runtime stage; state persisted in `antigravity_data` (`~/.gemini`).
 
 ### Tier 1 — cheap, high value (next)
 
@@ -187,12 +190,12 @@ Now bounded: mem 4 GB, cpus 2, `pids_limit: 256`, tmpfs `/tmp` 4 GB, log rotatio
 2. **Move `secrets/` out of the repo directory** (e.g. `~/.config/opencode-sandbox/github_pat`, referenced from `docker-compose.yaml`). Defense against accidental `git add -f`.
 3. **Scheduled rebuilds (Tier 1.3).** Monthly `docker compose build --no-cache && docker compose up -d --force-recreate` pulls patched apk packages and current agent builds; calendar reminder; `docker scout cves opencode-sudeep-agent` for a quick scan.
 4. **Rotate the dropbear host key** occasionally (delete `ssh_keys` volume, recreate, `ssh-keygen -R "[localhost]:2222"` per `COMMANDS.md`).
-5. **Backups (Tier 1.5).** `work` plus the three history volumes: `docker run --rm -v opencode_work:/data -v "$PWD:/backup" alpine tar czf /backup/work-$(date +%F).tgz -C /data .` — same shape for `opencode_opencode_data`, `opencode_opencode_state`, `opencode_pi_data`; run before risky sessions, keep the last N.
+5. **Backups (Tier 1.5).** `work` plus the four history volumes: `docker run --rm -v opencode_work:/data -v "$PWD:/backup" alpine tar czf /backup/work-$(date +%F).tgz -C /data .` — same shape for `opencode_opencode_data`, `opencode_opencode_state`, `opencode_pi_data`, `opencode_antigravity_data`; run before risky sessions, keep the last N.
 
 ### Tier 2 — medium effort, structural
 
 1. **Egress filtering (Tier 2.1, the missing control for T1).** Docker Desktop on macOS has no built-in container firewall, so options are an `HTTP(S)_PROXY` to a local filtering proxy (mitmproxy allowlist) plus a Little Snitch/PF rule blocking other VM outbound (workable, fiddly), or moving to a Linux host (Tier 3) where nftables makes per-container allowlists straightforward. Target state: only `github.com`, `api.github.com`, and the model API reachable.
-2. **Read-only rootfs.** `read_only: true` + explicit tmpfs for `/home/sudeep/.cache`, `/home/sudeep/.local`, `/home/sudeep/.config`, `/home/sudeep/.zed_server`; the three history volumes stay writable. Kills persistence of anything dropped on the container fs. Needs a test pass (Zed server install writes to `$HOME`).
+2. **Read-only rootfs.** `read_only: true` + explicit tmpfs for `/home/sudeep/.cache`, `/home/sudeep/.local`, `/home/sudeep/.config`, `/home/sudeep/.zed_server`; the four history volumes stay writable. Kills persistence of anything dropped on the container fs. Needs a test pass (Zed server install writes to `$HOME`).
 3. **Verify the agent installs instead of `curl | bash`.** Download the pinned opencode release tarball from GitHub with a `sha256sum` check in the `Dockerfile`. pi's managed installer pins dependencies via `npm-shrinkwrap.json` and verifies the release version, but the installer script itself is still fetched over TLS.
 4. **git credential helper instead of static askpass** — inject the PAT only during `git fetch/push` via a helper that reads the secret at use time (marginal: the file is already tmpfs-mounted; do it only alongside Tier 2.1).
 
@@ -226,10 +229,10 @@ docker compose exec sudeep-agent git ls-remote https://github.com/<owner>/<repo>
 # 7. pids_limit enforced (fork bomb dies, container survives):
 docker compose exec sudeep-agent bash -c 'for i in 1 2 3; do (while true; do :; done) & done; sleep 2; jobs; echo alive'
 # 8. Toolchain versions + browser wiring:
-docker compose exec sudeep-agent bash -lc 'opencode --version; pi --version; gh --version; laravel --version; wt --version; agent-browser --version; chromium-browser --version; cargo --version; rustc --version; cargo clippy --version; cargo fmt --version'
+docker compose exec sudeep-agent bash -lc 'opencode --version; pi --version; agy --version; gh --version; laravel --version; wt --version; agent-browser --version; chromium-browser --version; cargo --version; rustc --version; cargo clippy --version; cargo fmt --version'
 docker compose exec sudeep-agent bash -lc 'echo "$AGENT_BROWSER_EXECUTABLE_PATH | $AGENT_BROWSER_ARGS"'
 docker compose exec sudeep-agent bash -lc 'type -t wt; test -f ~/.config/opencode/plugins/worktrunk.ts && echo plugin-ok'
-#   expect: opencode 2.x, pi 1.x, gh 2.x, laravel 0.5.x, wt 0.x, agent-browser 0.x, Chromium 1xx, cargo/rustc 1.x (musl host), clippy 0.1.x, rustfmt 1.x;
+#   expect: opencode 2.x, pi 1.x, agy 1.x, gh 2.x, laravel 0.5.x, wt 0.x, agent-browser 0.x, Chromium 1xx, cargo/rustc 1.x (musl host), clippy 0.1.x, rustfmt 1.x;
 #           then /usr/bin/chromium-browser | --no-sandbox,...; then function + plugin-ok
 # 9. Headless browsing works end-to-end:
 docker compose exec sudeep-agent bash -lc 'agent-browser open https://example.com && agent-browser snapshot -i && agent-browser close'
@@ -238,8 +241,8 @@ docker compose exec sudeep-agent bash -lc 'cd /workspace && pi mcp list; opencod
 #   expect: pi lists agent-browser connected; opencode status "connected"
 #   (NOT `opencode mcp list` — reports "No MCP servers configured" even when connected)
 # 11. History volumes mounted, owned by sudeep, writable; pi binary in image layer, not on a volume:
-docker compose exec sudeep-agent bash -lc 'ls -ld ~/.local/share/opencode ~/.local/state/opencode ~/.pi/agent; for d in ~/.local/share/opencode ~/.local/state/opencode ~/.pi/agent; do touch "$d/.write-test" && rm "$d/.write-test" && echo "writable: $d"; done; ls /opt/pi/agent/bin/pi'
-#   expect: sudeep-owned dirs, writable line for all three, /opt/pi/agent/bin/pi exists
+docker compose exec sudeep-agent bash -lc 'ls -ld ~/.local/share/opencode ~/.local/state/opencode ~/.pi/agent ~/.gemini; for d in ~/.local/share/opencode ~/.local/state/opencode ~/.pi/agent ~/.gemini; do touch "$d/.write-test" && rm "$d/.write-test" && echo "writable: $d"; done; ls /opt/pi/agent/bin/pi'
+#   expect: sudeep-owned dirs, writable line for all four, /opt/pi/agent/bin/pi exists
 # 12. History survives a recreate (it would NOT survive `down -v`):
 docker compose exec sudeep-agent sh -c 'echo persisted > ~/.pi/agent/.persist-test'
 docker compose up -d --force-recreate
@@ -250,11 +253,11 @@ docker compose exec sudeep-agent rm ~/.pi/agent/.persist-test
 ## 6. Residual risks (accepted, for now)
 
 - PAT readable by anything the agent executes (T1) until Tier 1.1 + Tier 2.1 land; the browser gives T1 a second route (T3b), same fix.
-- `curl | bash`/`curl | sh` installers for opencode, pi, and rustup, and unverified latest-at-build release binaries for agent-browser and worktrunk (agent-browser's eMudhra trust store is still unresolved, T3) — all fetched over TLS, not pinned end-to-end. Laravel CLI is the exception: source-built at a pinned tag.
+- `curl | bash`/`curl | sh` installers for opencode, pi, and rustup, and unverified latest-at-build release binaries for agent-browser and worktrunk (agent-browser's eMudhra trust store is still unresolved, T3) — all fetched over TLS, not pinned end-to-end. Laravel CLI is the exception: source-built at a pinned tag. Antigravity is manifest+sha512-verified but relies on a Debian glibc runtime in an otherwise musl image (upstream supports glibc only); the stage's base digest is pinned and refreshed per build with apt-get upgrade.
 - Chat history and provider credentials persist in named volumes, readable by the agent (T2b); no automatic rotation or encryption at rest.
 - Chromium's own sandbox is off (T3b) — fine inside the container boundary, not on a bare-metal host.
 - No egress allowlist; containers can reach the whole internet (T1/T2/T3b).
-- `work` and the three history volumes are unbacked (T4) until Tier 1.5.
+- `work` and the four history volumes are unbacked (T4) until Tier 1.5.
 - One shared uid for agent, SSH, and git — no intra-container separation.
 
 ## Appendix — Changelog (short)
@@ -271,3 +274,4 @@ Full history: `git log`. Body above is current state only.
 - 2026-12-09 — Alpine 3.25 re-pin (`694479…`).
 - 2026-12-10 — Laravel CLI added (source build, pinned `v0.5.2`).
 - 2026-12-24 — Worktrunk (`wt`) added (musl release binary, OpenCode plugin, bash integration).
+- 2026-12-24 — Antigravity CLI (`agy`) added (glibc release via Debian `glibc` stage, sha512 manifest check, `antigravity_data` volume).

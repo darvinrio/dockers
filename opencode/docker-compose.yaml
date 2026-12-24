@@ -31,6 +31,7 @@ services:
       - opencode_data:/home/sudeep/.local/share/opencode    # sessions DB, snapshots, tool output, logins
       - opencode_state:/home/sudeep/.local/state/opencode   # prompt history, last model, TUI tabs
       - pi_data:/home/sudeep/.pi          # pi sessions, agent config, credentials
+      - antigravity_data:/home/sudeep/.gemini   # agy auth, settings, conversations
     secrets:
       - source: github_pat
         target: github_pat
@@ -56,6 +57,7 @@ volumes:
   opencode_data:
   opencode_state:
   pi_data:
+  antigravity_data:
 
 secrets:
   github_pat:

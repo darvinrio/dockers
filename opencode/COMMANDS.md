@@ -1,16 +1,16 @@
 # COMMANDS.md — opencode sandbox quick reference
 
-Dockerized dev sandbox: Alpine + git + opencode CLI + pi CLI + Node.js + bun + uv + Rust (rustup stable, musl) + Laravel CLI (Rust apps, built from source) + Worktrunk (`wt`, git worktrees) + agent-browser (headless Chromium) + dropbear SSH (key-only, port 2222). Container user `sudeep`, work volume at `/workspace`, GitHub PAT at `/run/secrets/github_pat`. Chat history lives in named volumes, so it survives rebuilds. Rationale/threat depth: see `SANDBOXING.md`.
+Dockerized dev sandbox: Alpine + git + opencode CLI + pi CLI + Antigravity CLI (`agy`) + Node.js + bun + uv + Rust (rustup stable, musl) + Laravel CLI (Rust apps, built from source) + Worktrunk (`wt`, git worktrees) + agent-browser (headless Chromium) + dropbear SSH (key-only, port 2222). Container user `sudeep`, work volume at `/workspace`, GitHub PAT at `/run/secrets/github_pat`. Chat history lives in named volumes, so it survives rebuilds. Rationale/threat depth: see `SANDBOXING.md`.
 
 ## Build & run
 
 ```sh
-docker compose build --pull --no-cache   # build image (latest opencode, pi, bun, uv, Rust, Worktrunk, agent-browser; Laravel CLI tag-pinned)
+docker compose build --pull --no-cache   # build image (latest opencode, pi, antigravity, bun, uv, Rust, Worktrunk, agent-browser; Laravel CLI tag-pinned)
 docker compose up -d                     # start persistent container (SSH daemon host)
 docker compose down                      # stop & remove container (volumes survive)
 ```
 
-A plain `docker compose build` reuses cached layers, keeping whatever was current when first built — use `--no-cache` to fetch newer opencode/pi/bun/uv/Rust/Worktrunk/agent-browser. `--pull` alone does nothing: the base image is digest-pinned (`alpine:3.25`). Exception: Laravel CLI is built from source at pinned tag `v0.5.2`, so `--no-cache` rebuilds that same tag — bump `--tag` in the Dockerfile to upgrade it. The digest itself needs a deliberate bump when Alpine cuts a new image (see Updating).
+A plain `docker compose build` reuses cached layers, keeping whatever was current when first built — use `--no-cache` to fetch newer opencode/pi/antigravity/bun/uv/Rust/Worktrunk/agent-browser. `--pull` alone does nothing: the base image is digest-pinned (`alpine:3.25`). Exception: Laravel CLI is built from source at pinned tag `v0.5.2`, so `--no-cache` rebuilds that same tag — bump `--tag` in the Dockerfile to upgrade it. The digest itself needs a deliberate bump when Alpine cuts a new image (see Updating).
 
 ## Shells inside the container
 
@@ -22,13 +22,14 @@ docker compose run --rm sudeep-agent opencode --version
 
 ## Persistent chat history
 
-Both agents keep state in named volumes, so sessions/snapshots/logins survive `down`, `up --force-recreate` and rebuilds (but not `down -v` / `docker volume rm`).
+All agents keep state in named volumes, so sessions/snapshots/logins survive `down`, `up --force-recreate` and rebuilds (but not `down -v` / `docker volume rm`).
 
 | Volume | Container path | Holds |
 |--------|----------------|-------|
 | `opencode_opencode_data` | `~/.local/share/opencode` | `opencode.db` (sessions/messages/credentials), `storage/`, `snapshot/`, `tool-output/`, `shell/`, `log/` |
 | `opencode_opencode_state` | `~/.local/state/opencode` | prompt/up-arrow history, last model, TUI tabs, frecency, lock/heartbeat dirs |
 | `opencode_pi_data` | `~/.pi` | pi agent dir: session JSONL, `settings.json`, `mcp.json`, `auth.json` (provider credentials), package installs |
+| `opencode_antigravity_data` | `~/.gemini` | agy auth token, `settings.json`, `hooks.json`, `mcp_config.json`, conversations/brain, plugins |
 
 Still ephemeral (rebuilt from image): `~/.config/opencode` (incl. `opencode.global.json`), `~/.opencode/bin`, `~/.local/bin`, `~/.cache/opencode`. Edit config in this repo and rebuild.
 
@@ -41,18 +42,20 @@ docker run --rm -v opencode_opencode_state:/data -v "$PWD:/backup" alpine:3.25 \
   tar czf /backup/opencode-state-$(date +%F).tgz -C /data .
 docker run --rm -v opencode_pi_data:/data -v "$PWD:/backup" alpine:3.25 \
   tar czf /backup/pi-data-$(date +%F).tgz -C /data .
+docker run --rm -v opencode_antigravity_data:/data -v "$PWD:/backup" alpine:3.25 \
+  tar czf /backup/antigravity-data-$(date +%F).tgz -C /data .
 ```
 
 Reset one agent without touching the other:
 
 ```sh
 docker compose down
-docker volume rm opencode_opencode_data opencode_opencode_state   # or opencode_pi_data
+docker volume rm opencode_opencode_data opencode_opencode_state   # or opencode_pi_data / opencode_antigravity_data
 docker compose up -d
 ```
 
-- Volumes are **sensitive**: both are readable by the agent (transcripts can contain code, tokens, PII); opencode credentials are in `opencode.db`, pi's in `~/.pi/agent/auth.json`.
-- Named volumes, not host bind mounts: SQLite locking/fsync against VirtioFS is slow and error-prone. Docker initializes a new volume from the image path; the Dockerfile pre-creates the three paths owned by `sudeep` so the volume root is writable.
+- Volumes are **sensitive**: all are readable by the agent (transcripts can contain code, tokens, PII); opencode credentials are in `opencode.db`, pi's in `~/.pi/agent/auth.json`, agy's in `~/.gemini/antigravity-cli/antigravity-oauth-token`.
+- Named volumes, not host bind mounts: SQLite locking/fsync against VirtioFS is slow and error-prone. Docker initializes a new volume from the image path; the Dockerfile pre-creates the four paths owned by `sudeep` so the volume root is writable.
 - `docker compose down -v` wipes the `work` volume too — do not use it casually.
 - pi itself is **not** on a volume: the release lives in `/opt/pi/agent` in the image layer, so `--no-cache` upgrades it; a volume at `~/.pi` would mask a freshly baked version. Upgrading from omp: `opencode_omp_data` is orphaned and unreadable by pi — `docker volume rm opencode_omp_data`.
 
@@ -115,6 +118,25 @@ pi update                # WILL FAIL: the release is root-owned in /opt/pi — r
 ```
 
 Sessions, `settings.json`, `mcp.json`, `auth.json` live in `~/.pi/agent/` (persisted by `pi_data`); log in with `/login` in the TUI, `/mcp` inspects/reloads MCP servers, `/reload` re-reads config. Release is off-volume in `/opt/pi/agent` (see Persistent chat history), so upgrades are rebuilds and `pi update` fails.
+
+## Antigravity CLI (`agy`, inside container)
+
+Google Antigravity CLI; OAuth login required (no API-key path). Upstream ships glibc-only Linux builds and its installer rejects Alpine/musl — the Dockerfile copies Debian's glibc runtime from the `glibc` build stage (separate `/lib/*-linux-gnu` + loader, musl untouched) and verifies the release tarball's sha512 from upstream's manifest.
+
+```sh
+agy --version
+agy login --no-browser      # prints Google OAuth URL; paste the code back (better for SSH)
+agy login --status
+agy                         # TUI in a project dir
+agy --print "summarize this repo"
+agy models                  # list model ids for --model
+agy mcp list                # list MCP servers
+```
+
+- State lives in `~/.gemini/` (persisted by `antigravity_data`): `antigravity-cli/settings.json`, `antigravity-cli/antigravity-oauth-token`, conversation DBs, `config/mcp_config.json`, hooks/plugins. Delete the volume to reset; back it up like the other history volumes above.
+- Binary is in the image layer (`~/.local/bin/agy`, symlinked to `/usr/local/bin/agy`); `--no-cache` rebuilds upgrade it. Upstream auto-update/`agy update` may update the binary in the container until recreate — rebuild for a baked upgrade.
+- Shared `AGENTS.md`/`GEMINI.md`, MCP servers, plugins and hooks are configured in `~/.gemini/config/` inside the volume (`agy mcp add ...`). Plugin secrets fall back to `~/.config/antigravity/plugin-secrets.json` (image layer, not persisted) — re-authorize after recreate if used.
+- Chrome/browser: alpine chromium is installed for agent-browser; `agy` browser tools may need their own setup (not wired like agent-browser's MCP).
 
 ## agent-browser (headless browsing, inside container)
 

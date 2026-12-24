@@ -1,6 +1,6 @@
 # SPEC — opencode sandbox
 
-- What: Alpine container running opencode + pi agents, gh/git, Rust, bun, uv,
+- What: Alpine container running opencode + pi + Antigravity (`agy`) agents, gh/git, Rust, bun, uv,
   Laravel CLI, Worktrunk (`wt`), agent-browser/Chromium, dropbear SSH — as user `sudeep` (uid 1000)
 - Companion docs: `../COMMANDS.md` (operations), `../SANDBOXING.md` (threats/controls)
 
@@ -13,8 +13,9 @@
 3. Installers (all via `retry 3 <label> "<cmd>"`, latest-at-build except Laravel
    tag-pinned `v0.5.2`): opencode (V2 channel only), pi (→ `/opt/pi`, off-volume),
    agent-browser (linux-musl binary → distro chromium), worktrunk (`wt` linux-musl
-   binary), bun, uv, rustup (musl host, minimal + clippy/rustfmt), Laravel CLI
-   (cargo from git tag)
+   binary), antigravity (`agy` glibc release via manifest + sha512, using Debian
+   glibc runtime copied from the `glibc` build stage), bun, uv, rustup (musl host,
+   minimal + clippy/rustfmt), Laravel CLI (cargo from git tag)
 4. Global configs baked in: opencode MCP (`opencode.global.json`), pi MCP
    (`pi.mcp.json`), OpenCode Worktrunk plugin (`wt config plugins opencode
    install`), bash `wt` wrapper (`~/.bashrc` + `~/.bash_profile`); pi keybindings
@@ -44,6 +45,7 @@
 - `work` → `/workspace` (projects) · `ssh_keys` → `~/.ssh`
 - `opencode_data` / `opencode_state` → opencode sessions, DB, logins, history
 - `pi_data` → `~/.pi` (pi sessions/auth/config; release itself stays in image at `/opt/pi`)
+- `antigravity_data` → `~/.gemini` (agy auth/settings/conversations; binary stays in image at `~/.local/bin/agy`)
 
 ## Invariants
 - Ports published on `127.0.0.1` only; container listener binds `0.0.0.0` (Docker forwards to eth0)
