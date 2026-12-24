@@ -1,16 +1,16 @@
 # COMMANDS.md — opencode sandbox quick reference
 
-Dockerized dev sandbox: Alpine + git + opencode CLI + pi CLI + Node.js + bun + uv + Rust (rustup stable, musl) + Laravel CLI (Rust apps, built from source) + agent-browser (headless Chromium) + dropbear SSH (key-only, port 2222). Container user `sudeep`, work volume at `/workspace`, GitHub PAT at `/run/secrets/github_pat`. Chat history lives in named volumes, so it survives rebuilds. Rationale/threat depth: see `SANDBOXING.md`.
+Dockerized dev sandbox: Alpine + git + opencode CLI + pi CLI + Node.js + bun + uv + Rust (rustup stable, musl) + Laravel CLI (Rust apps, built from source) + Worktrunk (`wt`, git worktrees) + agent-browser (headless Chromium) + dropbear SSH (key-only, port 2222). Container user `sudeep`, work volume at `/workspace`, GitHub PAT at `/run/secrets/github_pat`. Chat history lives in named volumes, so it survives rebuilds. Rationale/threat depth: see `SANDBOXING.md`.
 
 ## Build & run
 
 ```sh
-docker compose build --pull --no-cache   # build image (latest opencode, pi, bun, uv, Rust, agent-browser; Laravel CLI tag-pinned)
+docker compose build --pull --no-cache   # build image (latest opencode, pi, bun, uv, Rust, Worktrunk, agent-browser; Laravel CLI tag-pinned)
 docker compose up -d                     # start persistent container (SSH daemon host)
 docker compose down                      # stop & remove container (volumes survive)
 ```
 
-A plain `docker compose build` reuses cached layers, keeping whatever was current when first built — use `--no-cache` to fetch newer opencode/pi/bun/uv/Rust/agent-browser. `--pull` alone does nothing: the base image is digest-pinned (`alpine:3.25`). Exception: Laravel CLI is built from source at pinned tag `v0.5.2`, so `--no-cache` rebuilds that same tag — bump `--tag` in the Dockerfile to upgrade it. The digest itself needs a deliberate bump when Alpine cuts a new image (see Updating).
+A plain `docker compose build` reuses cached layers, keeping whatever was current when first built — use `--no-cache` to fetch newer opencode/pi/bun/uv/Rust/Worktrunk/agent-browser. `--pull` alone does nothing: the base image is digest-pinned (`alpine:3.25`). Exception: Laravel CLI is built from source at pinned tag `v0.5.2`, so `--no-cache` rebuilds that same tag — bump `--tag` in the Dockerfile to upgrade it. The digest itself needs a deliberate bump when Alpine cuts a new image (see Updating).
 
 ## Shells inside the container
 
@@ -193,6 +193,23 @@ laravel dev                  # npm run dev; serves on :8000 (not published yet)
 - **Pinned, built from source:** upstream's installer (`curl -fsSL https://laravel.com/install.sh | sh`) ships glibc/x86_64-musl but **no aarch64-musl build**, so it fails here; the Dockerfile runs `cargo install --git https://github.com/laravel/cli.git --tag v0.5.2` after Rust, landing in `~/.laravel/bin` and symlinking into `/usr/local/bin`. `~/.laravel` is not a volume: plain build reuses the cached layer, `--no-cache` rebuilds the same tag (~1–2 min).
 - **Do not accept its self-update prompt:** `laravel new` offers an interactive update that re-runs the upstream installer above, which cannot install here, so it fails — decline it (non-interactive mode just prints a notice). Upgrades are a `--tag` bump in the Dockerfile plus a rebuild, same rule as pi's `pi update`.
 - **DB caveat & port:** the skeleton's `.env` defaults to Postgres (`postgres://postgres@127.0.0.1/laravel`) and Redis (`127.0.0.1:6379`), neither of which runs in the sandbox, so `laravel migrate` (and DB-backed `laravel dev`) fail with `couldn't connect to database 'postgres' at '127.0.0.1:5432': Connection refused` — swap to SQLite (Cargo feature + `DB_CONNECTION`/`DATABASE_URL`) or add a database service. Apps serve on `:8000` (`APP_URL=http://localhost:8000`), which compose does not publish yet — add `127.0.0.1:8000:8000` to `ports:` and recreate to reach it from the Mac.
+
+## Worktrunk (`wt`, git worktrees, inside container)
+
+Parallel agent worktrees: `wt` is installed from the latest musl release binary (like agent-browser; `--no-cache` rebuild to upgrade), with its OpenCode plugin and bash shell integration baked in.
+
+```sh
+wt --version
+wt switch --create feature-auth          # new branch + sibling worktree, cd into it
+wt switch -c -x opencode feature-auth    # create worktree and launch opencode there
+wt list                                  # status of every worktree
+wt merge                                 # merge current branch and clean up
+wt remove                                # remove current worktree (--no-cd outside wrapper)
+```
+
+- Default worktree path is a sibling of the repo (`/workspace/project.feature-auth`), so it stays inside the `work` volume and survives recreates. User config at `~/.config/worktrunk/config.toml` is image-layer and resets on rebuild.
+- Bash shell integration (`~/.bashrc` + `~/.bash_profile`) wraps `wt` in a function so `wt switch` can change directory. Active in interactive and SSH shells (`type wt` → function); agent tool shells are non-interactive and get the raw binary — use `wt switch --no-cd` there and `cd` yourself.
+- OpenCode plugin at `~/.config/opencode/plugins/worktrunk.ts`: shows agent activity markers in `wt list` and routes OpenCode 2 worktree create/remove through `wt`. No Pi plugin installed.
 
 ## Updating the agents and components
 

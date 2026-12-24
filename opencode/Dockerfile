@@ -14,6 +14,7 @@ RUN apk upgrade --no-cache \
     bash \
     curl \
     tar \
+    xz \
     dropbear \
     libstdc++ \
     libgcc \
@@ -90,6 +91,22 @@ RUN mkdir -p /home/sudeep/.local/bin \
 ENV AGENT_BROWSER_EXECUTABLE_PATH=/usr/bin/chromium-browser \
     AGENT_BROWSER_ARGS="--no-sandbox,--disable-dev-shm-usage,--disable-gpu"
 
+# Native musl release binary (latest at build, like agent-browser). Worktrees
+# default to repo siblings, so under /workspace they stay on the work volume.
+RUN set -eu; \
+    case "$(uname -m)" in \
+        aarch64|x86_64) wt_target="$(uname -m)-unknown-linux-musl" ;; \
+        *) echo "unsupported arch: $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    export wt_target; \
+    retry 3 worktrunk "curl -fsSL -o /tmp/worktrunk.tar.xz \
+        https://github.com/max-sixty/worktrunk/releases/latest/download/worktrunk-\$wt_target.tar.xz \
+        && tar -xJf /tmp/worktrunk.tar.xz -C /tmp \
+        && cp /tmp/worktrunk-\$wt_target/wt /home/sudeep/.local/bin/wt \
+        && chmod 0755 /home/sudeep/.local/bin/wt" \
+    && rm -rf /tmp/worktrunk.tar.xz /tmp/worktrunk-$wt_target \
+    && /home/sudeep/.local/bin/wt --version
+
 # Install bun (latest)
 RUN curl -fsSL https://bun.sh/install | bash -s -- \
     && /home/sudeep/.bun/bin/bun --version
@@ -162,6 +179,16 @@ RUN mkdir -p /home/sudeep/.ssh && chmod 700 /home/sudeep/.ssh
 # still override the "agent-browser" server in its own opencode.json.
 COPY opencode.global.json /home/sudeep/.config/opencode/opencode.json
 
+# OpenCode plugin: activity markers in `wt list` and routing OpenCode 2
+# worktree create/remove through `wt` (config is image-layer, resets on rebuild).
+RUN /home/sudeep/.local/bin/wt config plugins opencode install --yes \
+    && test -f /home/sudeep/.config/opencode/plugins/worktrunk.ts
+
+# `wt switch` needs a shell wrapper to cd the parent shell; ~/.bashrc covers
+# interactive shells (compose run/exec), ~/.bash_profile covers SSH login shells.
+RUN printf '%s\n' 'eval "$(wt config shell init bash)"' >> /home/sudeep/.bashrc \
+    && printf '%s\n' '[ -f ~/.bashrc ] && . ~/.bashrc' > /home/sudeep/.bash_profile
+
 # Same server for pi, from pi's user-level MCP file. A project .pi/mcp.json
 # entry of the same name overrides it, read only after trust is granted.
 COPY pi.mcp.json /home/sudeep/.pi/agent/mcp.json
@@ -182,6 +209,7 @@ RUN for pair in \
         "/home/sudeep/.local/bin/uv:uv" \
         "/home/sudeep/.local/bin/uvx:uvx" \
         "/home/sudeep/.local/bin/agent-browser:agent-browser" \
+        "/home/sudeep/.local/bin/wt:wt" \
         "/home/sudeep/.laravel/bin/laravel:laravel" \
         "/home/sudeep/.cargo/bin/cargo:cargo" \
         "/home/sudeep/.cargo/bin/rustc:rustc" \

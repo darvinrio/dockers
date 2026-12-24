@@ -55,6 +55,7 @@ Every control below is verifiable; the checklist in §5 confirms each one.
 | GitHub CLI (`gh`), env-only auth | `Dockerfile` `github-cli` apk + `BASH_ENV` script; `sandbox-entry` `GH_TOKEN` export | PR/issue/API ops from inside; same PAT secret, no stored `gh` credentials; `BASH_ENV` leg because the service daemon's tool shells drop `GH_TOKEN`; bounded by token permissions |
 | Rust toolchain (rustup, latest stable) | `Dockerfile` rustup section, `/usr/local/bin` symlinks, `~/.cargo/config.toml` | `cargo`/`rustc`/`clippy`/`rustfmt` in `/workspace`; musl host pinned, `build-base`/`pkgconf` for `cc` scripts, `build.jobs = 2` for the `cpus: 2` quota; toolchain + registry live in the image layer, so rebuilds re-download them |
 | Laravel CLI, source-built | `Dockerfile` Laravel CLI section, `/usr/local/bin` symlink | `laravel` CLI without the x86_64-musl-only upstream installer binary; pinned git tag `v0.5.2`, `--locked` |
+| Worktrunk (`wt`) git worktrees | `Dockerfile` worktrunk section, `/usr/local/bin/wt` symlink, OpenCode plugin in `~/.config/opencode/plugins/` | Parallel agent branches/worktrees inside the `work` volume; latest musl release binary per build, no checksum (same trust class as agent-browser) |
 | Immutable base image pin (digest) | `Dockerfile` `FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc` | Base can't be poisoned upstream; apk packages float at build time by design (refreshes the CA bundle); eMudhra checks guard against a regressed base |
 | CA trust store refreshed every build | `Dockerfile` apk-upgrade / CA section | Base re-pinned + `apk upgrade`; build fails if the eMudhra roots removed by NSS 3.131.1 reappear |
 | Embedded CA stores floored | `Dockerfile` CA-floor RUN | opencode ≥ 2.2.0 (Bun ≥ 1.4.4), Node `tls.rootCertificates` checked at build time, uv ≥ 0.13.4; opencode and rustup/cargo binaries grepped for `emSign ECC Root CA - G3`; pi must be ≥ 1.0.0 |
@@ -117,6 +118,7 @@ Volumes are VM-local (no host bind mount) and the agent already has unrestricted
 - agent-browser trust store (eMudhra, **unresolved**): the linux-musl binary is a rustls client and still embeds real copies of the three removed emSign roots (`emSign ECC Root CA - G3`, `Root CA - C1`, `ECC Root CA - C3` — verified by grepping the shipped binary; DER subjects + EC key material, not stray strings). No patched release exists to floor against, so there is no build-time assertion yet. Exposure is bounded here: page navigation and TLS to websites happen in distro chromium (Chrome Root Store removes the G3 root) and agent-browser talks to it over localhost CDP — but any direct fetch the CLI itself makes would use its embedded roots. Track upstream; once a release drops the roots, add the same version-floor + binary-grep assertion as for opencode.
 - Rust (rustup): likewise a `curl | sh` installer (from `sh.rustup.rs` over the system CA bundle), unpinned latest stable, musl host triple pinned explicitly. Trust store is **resolved**, unlike agent-browser: verified that none of the three removed roots appear in `~/.cargo/bin/*`, the toolchain's `bin/*`, or its `libstd-*.so`, and the build asserts the G3 root is absent from the rustup and cargo binaries. Toolchain and crate registry live in the image layer (no volumes), so rebuilds re-download them and in-container `rustup` changes do not persist across recreates.
 - Laravel CLI: built from source at pinned git tag `v0.5.2` with `--locked`, instead of the upstream installer (x86_64-musl only; no aarch64-musl build). Do not self-update in-container (it re-runs that installer) — rebuild the image instead.
+- Worktrunk: latest `releases/latest/download` musl tarball, extracted without checksum verification (TLS to GitHub is the only trust anchor, same class as agent-browser). The OpenCode plugin is installed at build time by `wt config plugins opencode install`; bash integration only appends to `~/.bashrc` and creates `~/.bash_profile`.
 - `apk add` packages: pulled from the Alpine CDN over TLS at build time; every build is a supply-chain event. Rebuild cadence matters.
 
 ### T3b — Chromium as a new attack surface
@@ -177,6 +179,7 @@ Now bounded: mem 4 GB, cpus 2, `pids_limit: 256`, tmpfs `/tmp` 4 GB, log rotatio
 - [x] Chat history persisted for both agents in named volumes (`opencode_data`, `opencode_state`, `pi_data`) — see T2b.
 - [x] Rust toolchain via rustup (latest stable, musl host pinned, minimal profile + clippy/rustfmt, `build-base`/`pkgconf`, cargo `jobs = 2`, eMudhra grep on rustup/cargo binaries).
 - [x] Laravel CLI source-built at pinned tag `v0.5.2` (`--locked`), symlinked to `/usr/local/bin/laravel`.
+- [x] Worktrunk (`wt`) musl release binary + OpenCode plugin + bash shell integration; worktrees default to repo siblings inside `/workspace`.
 
 ### Tier 1 — cheap, high value (next)
 
@@ -223,10 +226,11 @@ docker compose exec sudeep-agent git ls-remote https://github.com/<owner>/<repo>
 # 7. pids_limit enforced (fork bomb dies, container survives):
 docker compose exec sudeep-agent bash -c 'for i in 1 2 3; do (while true; do :; done) & done; sleep 2; jobs; echo alive'
 # 8. Toolchain versions + browser wiring:
-docker compose exec sudeep-agent bash -lc 'opencode --version; pi --version; gh --version; laravel --version; agent-browser --version; chromium-browser --version; cargo --version; rustc --version; cargo clippy --version; cargo fmt --version'
+docker compose exec sudeep-agent bash -lc 'opencode --version; pi --version; gh --version; laravel --version; wt --version; agent-browser --version; chromium-browser --version; cargo --version; rustc --version; cargo clippy --version; cargo fmt --version'
 docker compose exec sudeep-agent bash -lc 'echo "$AGENT_BROWSER_EXECUTABLE_PATH | $AGENT_BROWSER_ARGS"'
-#   expect: opencode 2.x, pi 1.x, gh 2.x, laravel 0.5.x, agent-browser 0.x, Chromium 1xx, cargo/rustc 1.x (musl host), clippy 0.1.x, rustfmt 1.x;
-#           then /usr/bin/chromium-browser | --no-sandbox,...
+docker compose exec sudeep-agent bash -lc 'type -t wt; test -f ~/.config/opencode/plugins/worktrunk.ts && echo plugin-ok'
+#   expect: opencode 2.x, pi 1.x, gh 2.x, laravel 0.5.x, wt 0.x, agent-browser 0.x, Chromium 1xx, cargo/rustc 1.x (musl host), clippy 0.1.x, rustfmt 1.x;
+#           then /usr/bin/chromium-browser | --no-sandbox,...; then function + plugin-ok
 # 9. Headless browsing works end-to-end:
 docker compose exec sudeep-agent bash -lc 'agent-browser open https://example.com && agent-browser snapshot -i && agent-browser close'
 # 10. agent-browser MCP connected for both agents (retry: first call after fresh up -d can race the handshake):
@@ -246,7 +250,7 @@ docker compose exec sudeep-agent rm ~/.pi/agent/.persist-test
 ## 6. Residual risks (accepted, for now)
 
 - PAT readable by anything the agent executes (T1) until Tier 1.1 + Tier 2.1 land; the browser gives T1 a second route (T3b), same fix.
-- `curl | bash`/`curl | sh` installers for opencode, pi, and rustup, and an unverified release binary for agent-browser (its eMudhra trust store is still unresolved, T3) — all fetched over TLS, not pinned end-to-end. Laravel CLI is the exception: source-built at a pinned tag.
+- `curl | bash`/`curl | sh` installers for opencode, pi, and rustup, and unverified latest-at-build release binaries for agent-browser and worktrunk (agent-browser's eMudhra trust store is still unresolved, T3) — all fetched over TLS, not pinned end-to-end. Laravel CLI is the exception: source-built at a pinned tag.
 - Chat history and provider credentials persist in named volumes, readable by the agent (T2b); no automatic rotation or encryption at rest.
 - Chromium's own sandbox is off (T3b) — fine inside the container boundary, not on a bare-metal host.
 - No egress allowlist; containers can reach the whole internet (T1/T2/T3b).
@@ -266,3 +270,4 @@ Full history: `git log`. Body above is current state only.
 - 2026-12-09 — Rust toolchain added (rustup, musl).
 - 2026-12-09 — Alpine 3.25 re-pin (`694479…`).
 - 2026-12-10 — Laravel CLI added (source build, pinned `v0.5.2`).
+- 2026-12-24 — Worktrunk (`wt`) added (musl release binary, OpenCode plugin, bash integration).

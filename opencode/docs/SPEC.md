@@ -1,7 +1,7 @@
 # SPEC — opencode sandbox
 
 - What: Alpine container running opencode + pi agents, gh/git, Rust, bun, uv,
-  Laravel CLI, agent-browser/Chromium, dropbear SSH — as user `sudeep` (uid 1000)
+  Laravel CLI, Worktrunk (`wt`), agent-browser/Chromium, dropbear SSH — as user `sudeep` (uid 1000)
 - Companion docs: `../COMMANDS.md` (operations), `../SANDBOXING.md` (threats/controls)
 
 ## Flows
@@ -12,10 +12,13 @@
    opencode/Bun/uv/Node/pi are below patched floors (embedded trust stores)
 3. Installers (all via `retry 3 <label> "<cmd>"`, latest-at-build except Laravel
    tag-pinned `v0.5.2`): opencode (V2 channel only), pi (→ `/opt/pi`, off-volume),
-   agent-browser (linux-musl binary → distro chromium), bun, uv, rustup
-   (musl host, minimal + clippy/rustfmt), Laravel CLI (cargo from git tag)
+   agent-browser (linux-musl binary → distro chromium), worktrunk (`wt` linux-musl
+   binary), bun, uv, rustup (musl host, minimal + clippy/rustfmt), Laravel CLI
+   (cargo from git tag)
 4. Global configs baked in: opencode MCP (`opencode.global.json`), pi MCP
-   (`pi.mcp.json`); pi keybindings staged at `/opt/pi/` (re-applied at start)
+   (`pi.mcp.json`), OpenCode Worktrunk plugin (`wt config plugins opencode
+   install`), bash `wt` wrapper (`~/.bashrc` + `~/.bash_profile`); pi keybindings
+   staged at `/opt/pi/` (re-applied at start)
 5. Tools symlinked into `/usr/local/bin` (login shells reset `PATH`)
 
 ### Start (`sandbox-entry`, container CMD)
@@ -46,6 +49,7 @@
 - Ports published on `127.0.0.1` only; container listener binds `0.0.0.0` (Docker forwards to eth0)
 - `cap_drop: ALL`, `no-new-privileges`, 4 GB / 2 CPU / 256 pids, log rotation
 - No host bind mounts — host↔container transfer only via `sandbox-cp` (tar over exec)
+- Worktrunk worktrees default to repo siblings, so they stay in the `work` volume; `wt` shell wrapper is interactive/login only (agent tool shells use raw binary + `--no-cd`)
 - Rebuild with `--no-cache` to float tool versions; Laravel CLI + base digest move only by deliberate edit
 
 ## File map
