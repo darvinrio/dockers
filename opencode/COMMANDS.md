@@ -117,7 +117,7 @@ pi mcp list              # check MCP servers (agent-browser)
 pi update                # WILL FAIL: the release is root-owned in /opt/pi — rebuild instead
 ```
 
-Sessions, `settings.json`, `mcp.json`, `auth.json` live in `~/.pi/agent/` (persisted by `pi_data`); log in with `/login` in the TUI, `/mcp` inspects/reloads MCP servers, `/reload` re-reads config. Release is off-volume in `/opt/pi/agent` (see Persistent chat history), so upgrades are rebuilds and `pi update` fails.
+Sessions, `settings.json`, `mcp.json`, `auth.json` live in `~/.pi/agent/` (persisted by `pi_data`); log in with `/login` in the TUI, `/mcp` inspects/reloads MCP servers, `/reload` re-reads config. Release is off-volume in `/opt/pi/agent` (see Persistent chat history), so upgrades are rebuilds and `pi update` fails. Worktrunk extension is staged at `/opt/pi/worktrunk.ts` and re-applied to `~/.pi/agent/extensions/worktrunk.ts` on start (volume masks image copy).
 
 ## Antigravity CLI (`agy`, inside container)
 
@@ -136,6 +136,7 @@ agy mcp list                # list MCP servers
 - State lives in `~/.gemini/` (persisted by `antigravity_data`): `antigravity-cli/settings.json`, `antigravity-cli/antigravity-oauth-token`, conversation DBs, `config/mcp_config.json`, hooks/plugins. Delete the volume to reset; back it up like the other history volumes above.
 - Binary is in the image layer (`~/.local/bin/agy`, symlinked to `/usr/local/bin/agy`); `--no-cache` rebuilds upgrade it. Upstream auto-update/`agy update` may update the binary in the container until recreate — rebuild for a baked upgrade.
 - Shared `AGENTS.md`/`GEMINI.md`, MCP servers, plugins and hooks are configured in `~/.gemini/config/` inside the volume (`agy mcp add ...`). Plugin secrets fall back to `~/.config/antigravity/plugin-secrets.json` (image layer, not persisted) — re-authorize after recreate if used.
+- Worktrunk plugin is preinstalled (`~/.gemini/config/plugins/worktrunk/` — activity hooks + skills); staged at `/opt/antigravity/worktrunk` and re-applied on start because the `~/.gemini` volume masks image copies. Rebuild to upgrade it.
 - Chrome/browser: alpine chromium is installed for agent-browser; `agy` browser tools may need their own setup (not wired like agent-browser's MCP).
 
 ## agent-browser (headless browsing, inside container)
@@ -218,7 +219,7 @@ laravel dev                  # npm run dev; serves on :8000 (not published yet)
 
 ## Worktrunk (`wt`, git worktrees, inside container)
 
-Parallel agent worktrees: `wt` is installed from the latest musl release binary (like agent-browser; `--no-cache` rebuild to upgrade), with its OpenCode plugin and bash shell integration baked in.
+Parallel agent worktrees: `wt` is installed from the latest musl release binary (like agent-browser; `--no-cache` rebuild to upgrade), with its OpenCode, Pi and Antigravity plugins and bash shell integration baked in.
 
 ```sh
 wt --version
@@ -231,7 +232,7 @@ wt remove                                # remove current worktree (--no-cd outs
 
 - Default worktree path is a sibling of the repo (`/workspace/project.feature-auth`), so it stays inside the `work` volume and survives recreates. User config at `~/.config/worktrunk/config.toml` is image-layer and resets on rebuild.
 - Bash shell integration (`~/.bashrc` + `~/.bash_profile`) wraps `wt` in a function so `wt switch` can change directory. Active in interactive and SSH shells (`type wt` → function); agent tool shells are non-interactive and get the raw binary — use `wt switch --no-cd` there and `cd` yourself.
-- OpenCode plugin at `~/.config/opencode/plugins/worktrunk.ts`: shows agent activity markers in `wt list` and routes OpenCode 2 worktree create/remove through `wt`. No Pi plugin installed.
+- Plugins for all three agents: OpenCode at `~/.config/opencode/plugins/worktrunk.ts` (shows agent activity markers in `wt list` and routes OpenCode 2 worktree create/remove through `wt`), Pi extension at `~/.pi/agent/extensions/worktrunk.ts`, Antigravity plugin at `~/.gemini/config/plugins/worktrunk/` (activity hooks + skills). Pi/Antigravity live under named volumes, so their plugins are staged at `/opt/pi/worktrunk.ts` and `/opt/antigravity/worktrunk` and re-copied by `sandbox-entry` on each start; upgrades come from image rebuilds (`--no-cache`).
 
 ## Updating the agents and components
 

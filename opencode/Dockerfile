@@ -72,8 +72,8 @@ RUN adduser -D -s /bin/bash sudeep
 # /opt/pi sits outside $HOME: ~/.pi is a named volume at runtime, and a volume
 # over it would mask the baked-in pi release, pinning pi to its first version.
 # /workspace likewise sudeep-owned so its volume inherits that ownership.
-RUN mkdir -p /opt/pi /workspace \
-    && chown sudeep:sudeep /opt/pi /workspace
+RUN mkdir -p /opt/pi /opt/antigravity /workspace \
+    && chown sudeep:sudeep /opt/pi /opt/antigravity /workspace
 
 USER sudeep
 WORKDIR /home/sudeep
@@ -231,8 +231,21 @@ COPY opencode.global.json /home/sudeep/.config/opencode/opencode.json
 
 # OpenCode plugin: activity markers in `wt list` and routing OpenCode 2
 # worktree create/remove through `wt` (config is image-layer, resets on rebuild).
-RUN /home/sudeep/.local/bin/wt config plugins opencode install --yes \
-    && test -f /home/sudeep/.config/opencode/plugins/worktrunk.ts
+# pi/agy config dirs are named volumes, so their plugins are staged under /opt
+# and re-applied by sandbox-entry on each start (like pi keybindings below).
+RUN set -eu; \
+    wt=/home/sudeep/.local/bin/wt; \
+    "$wt" config plugins opencode install --yes; \
+    test -f /home/sudeep/.config/opencode/plugins/worktrunk.ts; \
+    export HOME=/tmp/wt-home PATH="/home/sudeep/.local/bin:$PATH"; \
+    mkdir -p "$HOME"; \
+    "$wt" config plugins pi install --yes; \
+    "$wt" config plugins antigravity install --yes; \
+    test -f /tmp/wt-home/.pi/agent/extensions/worktrunk.ts; \
+    test -f /tmp/wt-home/.gemini/config/plugins/worktrunk/.antigravity-plugin/plugin.json; \
+    cp /tmp/wt-home/.pi/agent/extensions/worktrunk.ts /opt/pi/worktrunk.ts; \
+    cp -R /tmp/wt-home/.gemini/config/plugins/worktrunk /opt/antigravity/worktrunk; \
+    rm -rf /tmp/wt-home
 
 # `wt switch` needs a shell wrapper to cd the parent shell; ~/.bashrc covers
 # interactive shells (compose run/exec), ~/.bash_profile covers SSH login shells.

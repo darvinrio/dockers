@@ -1,9 +1,18 @@
 #!/bin/sh
-# Re-apply image keybindings each start: ~/.pi volume hides build-time copies.
-# Edit opencode/pi.keybindings.json and rebuild, not the in-container copy.
+# Re-apply image configs each start: pi/agy named volumes hide build-time copies.
+# Edit opencode/*.json and rebuild, not the in-container copies.
 if [ -r /opt/pi/keybindings.json ]; then
     mkdir -p "$HOME/.pi/agent"
     cp /opt/pi/keybindings.json "$HOME/.pi/agent/keybindings.json"
+fi
+if [ -r /opt/pi/worktrunk.ts ]; then
+    mkdir -p "$HOME/.pi/agent/extensions"
+    cp /opt/pi/worktrunk.ts "$HOME/.pi/agent/extensions/worktrunk.ts"
+fi
+if [ -d /opt/antigravity/worktrunk ]; then
+    mkdir -p "$HOME/.gemini/config/plugins"
+    rm -rf "$HOME/.gemini/config/plugins/worktrunk"
+    cp -R /opt/antigravity/worktrunk "$HOME/.gemini/config/plugins/worktrunk"
 fi
 
 # Dropbear (key-only); host key persists in ssh_keys volume, generated once.

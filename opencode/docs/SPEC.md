@@ -17,13 +17,15 @@
    glibc runtime copied from the `glibc` build stage), bun, uv, rustup (musl host,
    minimal + clippy/rustfmt), Laravel CLI (cargo from git tag)
 4. Global configs baked in: opencode MCP (`opencode.global.json`), pi MCP
-   (`pi.mcp.json`), OpenCode Worktrunk plugin (`wt config plugins opencode
-   install`), bash `wt` wrapper (`~/.bashrc` + `~/.bash_profile`); pi keybindings
-   staged at `/opt/pi/` (re-applied at start)
+   (`pi.mcp.json`), Worktrunk plugins for opencode/pi/antigravity (`wt config
+   plugins … install`; OpenCode in `~/.config/opencode`, pi/agy staged under
+   `/opt/pi/` + `/opt/antigravity/`, re-applied at start), bash `wt` wrapper
+   (`~/.bashrc` + `~/.bash_profile`); pi keybindings staged at `/opt/pi/` (re-applied at start)
 5. Tools symlinked into `/usr/local/bin` (login shells reset `PATH`)
 
 ### Start (`sandbox-entry`, container CMD)
-1. Copy pi keybindings → `~/.pi/agent/` (volume masks image copies; re-apply)
+1. Copy pi keybindings → `~/.pi/agent/` and staged Worktrunk plugins →
+   `~/.pi/agent/extensions/` and `~/.gemini/config/plugins/` (volumes mask image copies; re-apply)
 2. Generate dropbear host key if missing (`ssh_keys` volume persists it); start dropbear :2222, key-only
 3. Source `/usr/local/lib/gh-bash-env.sh` → exports `GH_TOKEN` from `/run/secrets/github_pat`
 4. If `OPENCODE_SERVE=1` and nothing listening on :4096: set optional password
